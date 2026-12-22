@@ -1,0 +1,392 @@
+"use client";
+
+import { useCallback, useMemo, useState } from "react";
+import {
+  AlertCircle,
+  Download,
+  Search,
+  Sparkles,
+  X,
+} from "lucide-react";
+import { AppShell, type LanguageCounts } from "@/components/AppShell";
+import { LanguageBadge } from "@/components/LanguageBadge";
+import { WordCard } from "@/components/WordCard";
+import { WordCardSkeleton } from "@/components/WordCardSkeleton";
+import {
+  LANGUAGE_META,
+  type Language,
+  type LookupSource,
+  type SortOption,
+  type WordEntry,
+} from "@/lib/types";
+
+const SORT_OPTIONS: { value: SortOption; label: string }[] = [
+  { value: "az", label: "A–Z" },
+  { value: "za", label: "Z–A" },
+  { value: "recent", label: "Recent" },
+];
+
+export function DictionaryView({
+  language,
+  initialWords,
+  initialCounts,
+  dbWarning,
+}: {
+  language: Language;
+  initialWords: WordEntry[];
+  initialCounts: LanguageCounts;
+  dbWarning?: string | null;
+}) {
+  const meta = LANGUAGE_META[language];
+  const [words, setWords] = useState<WordEntry[]>(initialWords);
+  const [counts, setCounts] = useState<LanguageCounts>(initialCounts);
+  const [filterQuery, setFilterQuery] = useState("");
+  const [sort, setSort] = useState<SortOption>("az");
+
+  const [selectedWord, setSelectedWord] = useState<WordEntry | null>(null);
+  const [lookupSource, setLookupSource] = useState<LookupSource | undefined>(
+    undefined
+  );
+  const [searching, setSearching] = useState(false);
+  const [searchingTerm, setSearchingTerm] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const filteredAndSorted = useMemo(() => {
+    const q = filterQuery.trim().toLowerCase();
+    const matched = q
+      ? words.filter(
+          (w) =>
+            w.normalized_word.includes(q) ||
+            w.core_meaning.toLowerCase().includes(q) ||
+            w.synonyms.some((s) => s.toLowerCase().includes(q))
+        )
+      : [...words];
+
+    matched.sort((a, b) => {
+      if (sort === "za") {
+        return b.normalized_word.localeCompare(a.normalized_word);
+      }
+      if (sort === "recent") {
+        return (
+          Date.parse(b.created_at) - Date.parse(a.created_at) ||
+          Date.parse(b.last_searched_at) - Date.parse(a.last_searched_at)
+        );
+      }
+      return a.normalized_word.localeCompare(b.normalized_word);
+    });
+
+    return matched;
+  }, [words, filterQuery, sort]);
+
+  // Group alphabetically when sorting A-Z or Z-A
+  const groupedEntries = useMemo(() => {
+    if (sort === "recent") {
+      return [{ letter: "Recently Added", items: filteredAndSorted }];
+    }
+    const map = new Map<string, WordEntry[]>();
+    for (const entry of filteredAndSorted) {
+      const first = (entry.word[0] ?? "#").toUpperCase();
+      const letter = /[A-Z]/.test(first) ? first : "#";
+      const list = map.get(letter) ?? [];
+      list.push(entry);
+      map.set(letter, list);
+    }
+    return Array.from(map.entries()).map(([letter, items]) => ({
+      letter,
+      items,
+    }));
+  }, [filteredAndSorted, sort]);
+
+  const reloadDictionary = useCallback(async () => {
+    try {
+      const res = await fetch(
+        `/api/words?language=${language}&sort=${sort}&limit=500`
+      );
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        words?: WordEntry[];
+        counts?: LanguageCounts;
+      };
+      if (data.words) setWords(data.words);
+      if (data.counts) setCounts(data.counts);
+    } catch {
+      // Ignore silent refresh error
+    }
+  }, [language, sort]);
+
+  const lookupWord = useCallback(
+    async (
+      term: string,
+      opts?: { lang?: Language | "auto"; forceRefresh?: boolean }
+    ) => {
+      const clean = term.trim().replace(/\s+/g, " ");
+      if (!clean) return;
+      const isRefresh = Boolean(opts?.forceRefresh);
+      setError(null);
+      if (isRefresh) {
+        setRefreshing(true);
+      } else {
+        setSearching(true);
+        setSearchingTerm(clean);
+      }
+
+      try {
+        const res = await fetch("/api/search", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            word: clean,
+            language: opts?.lang ?? language,
+            forceRefresh: isRefresh,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          source?: LookupSource;
+          word?: WordEntry;
+          error?: string;
+        };
+        if (!res.ok || !data.word) {
+          setError(data.error ?? "Unable to look up word.");
+          return;
+        }
+        setSelectedWord(data.word);
+        setLookupSource(data.source);
+        void reloadDictionary();
+      } catch {
+        setError("Network error. Please try again.");
+      } finally {
+        setSearching(false);
+        setRefreshing(false);
+        setSearchingTerm("");
+      }
+    },
+    [language, reloadDictionary]
+  );
+
+  const handleDelete = useCallback(
+    async (entry: WordEntry) => {
+      const res = await fetch(`/api/words/${encodeURIComponent(entry.id)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        setError("Failed to delete word.");
+        return;
+      }
+      setSelectedWord(null);
+      setLookupSource(undefined);
+      setWords((prev) => prev.filter((item) => item.id !== entry.id));
+      void reloadDictionary();
+    },
+    [reloadDictionary]
+  );
+
+  return (
+    <AppShell counts={counts}>
+      {dbWarning ? (
+        <div
+          role="alert"
+          className="mb-5 flex items-start gap-2.5 rounded-xl border border-amber-300/70 bg-amber-50 px-4 py-3 text-xs text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{dbWarning}</span>
+        </div>
+      ) : null}
+
+      {searching ? (
+        <WordCardSkeleton word={searchingTerm} />
+      ) : selectedWord ? (
+        <WordCard
+          entry={selectedWord}
+          source={lookupSource}
+          refreshing={refreshing}
+          onBack={() => {
+            setSelectedWord(null);
+            setLookupSource(undefined);
+            setError(null);
+          }}
+          backLabel={`Back to ${meta.label} Dictionary`}
+          onSelectRelated={(word) => void lookupWord(word, { lang: "auto" })}
+          onRefresh={(entry) =>
+            void lookupWord(entry.word, {
+              lang: entry.language,
+              forceRefresh: true,
+            })
+          }
+          onDelete={handleDelete}
+        />
+      ) : (
+        <div className="space-y-6 animate-fade-up">
+          {/* Header */}
+          <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <div className="mb-2.5 flex items-center gap-2">
+                <LanguageBadge language={language} />
+                <span className="text-xs text-ink-muted">
+                  {words.length} saved {words.length === 1 ? "entry" : "entries"}
+                </span>
+              </div>
+              <h1 className="font-editorial text-3xl font-medium tracking-tight text-ink sm:text-4xl">
+                {meta.label} Dictionary
+              </h1>
+              <p className="mt-1.5 text-sm text-ink-secondary">
+                {meta.description}
+              </p>
+            </div>
+
+            {/* Export buttons */}
+            <div className="flex shrink-0 items-center gap-2">
+              <a
+                href={`/api/export?language=${language}&format=csv`}
+                download
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-hairline bg-[var(--bg-elevated)] px-3.5 text-xs font-medium text-ink transition hover:bg-[var(--bg-subtle)]"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export CSV
+              </a>
+              <a
+                href={`/api/export?language=${language}&format=json`}
+                download
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-hairline bg-[var(--bg-elevated)] px-3.5 text-xs font-medium text-ink-secondary transition hover:bg-[var(--bg-subtle)] hover:text-ink"
+              >
+                <Download className="h-3.5 w-3.5" />
+                JSON
+              </a>
+            </div>
+          </header>
+
+          {/* In-dictionary search & sort controls */}
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+            <div className="relative flex-1">
+              <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-ink-muted" />
+              <input
+                type="text"
+                value={filterQuery}
+                onChange={(e) => setFilterQuery(e.target.value)}
+                placeholder={`Filter saved ${meta.shortLabel} words, meanings, or synonyms...`}
+                aria-label={`Search within ${meta.label} dictionary`}
+                className="h-12 w-full rounded-xl border border-hairline bg-[var(--bg-elevated)] pr-10 pl-10 text-sm text-ink placeholder:text-ink-muted focus:border-[var(--accent)] focus:ring-3 focus:ring-[var(--ring)] focus:outline-none"
+              />
+              {filterQuery ? (
+                <button
+                  type="button"
+                  onClick={() => setFilterQuery("")}
+                  aria-label="Clear filter"
+                  className="absolute top-1/2 right-1.5 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-ink-muted hover:bg-[var(--bg-subtle)] hover:text-ink"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              ) : null}
+            </div>
+
+            <div
+              role="group"
+              aria-label="Sort order"
+              className="inline-flex rounded-xl border border-hairline bg-[var(--bg-elevated)] p-1"
+            >
+              {SORT_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setSort(opt.value)}
+                  className={`min-h-[38px] rounded-lg px-3.5 text-xs font-medium transition ${
+                    sort === opt.value
+                      ? "bg-[var(--ink)] text-[var(--bg)]"
+                      : "text-ink-secondary hover:text-ink"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {error ? (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+          ) : null}
+
+          {/* Word list */}
+          {filteredAndSorted.length > 0 ? (
+            <div className="space-y-6">
+              {groupedEntries.map((group) => (
+                <section key={group.letter}>
+                  <h2 className="mb-2.5 border-b border-hairline pb-1.5 font-editorial text-lg font-medium text-ink-secondary">
+                    {group.letter}
+                  </h2>
+                  <div className="grid gap-2.5">
+                    {group.items.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedWord(item);
+                          setLookupSource("cache");
+                        }}
+                        className="surface-card group flex min-h-[72px] w-full flex-col items-start gap-1 rounded-2xl px-4 py-3.5 text-left transition hover:border-[var(--border-strong)] hover:shadow-xs sm:flex-row sm:items-baseline sm:justify-between sm:gap-4"
+                      >
+                        <div className="flex flex-wrap items-baseline gap-2.5">
+                          <span className="font-editorial text-xl font-medium text-ink transition group-hover:text-[var(--accent)]">
+                            {item.word}
+                          </span>
+                          <span className="text-xs text-ink-muted">
+                            {item.pronunciation_phonetic}
+                          </span>
+                        </div>
+                        <p className="line-clamp-1 text-sm text-ink-secondary sm:max-w-[55%] sm:text-right">
+                          {item.core_meaning}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              ))}
+            </div>
+          ) : (
+            <div className="surface-card rounded-2xl p-8 text-center">
+              <p className="font-editorial text-2xl text-ink">
+                {filterQuery
+                  ? `No saved match for "${filterQuery}"`
+                  : `No ${meta.shortLabel} words saved yet`}
+              </p>
+              <p className="mx-auto mt-2 max-w-sm text-sm text-ink-secondary">
+                {filterQuery
+                  ? "Search this word directly with AI and save it straight to this dictionary."
+                  : "Explore a starter word below to populate your personal collection."}
+              </p>
+
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                {filterQuery.trim() ? (
+                  <button
+                    type="button"
+                    onClick={() => void lookupWord(filterQuery)}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[var(--ink)] px-5 text-sm font-medium text-[var(--bg)] transition hover:opacity-90"
+                  >
+                    <Sparkles className="h-4 w-4 text-amber-400" />
+                    Look up &ldquo;{filterQuery.trim()}&rdquo; with AI
+                  </button>
+                ) : (
+                  meta.sampleWords.map((word) => (
+                    <button
+                      key={word}
+                      type="button"
+                      onClick={() => void lookupWord(word)}
+                      className="inline-flex min-h-[40px] items-center rounded-full border border-hairline bg-[var(--bg)] px-4 text-sm text-ink transition hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
+                    >
+                      {word}
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </AppShell>
+  );
+}

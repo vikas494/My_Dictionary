@@ -1,0 +1,22 @@
+# Dependencies (project-local virtual environment)
+/node_modules
+
+# Next.js build output
+/.next/
+/out/
+
+# Environment variables (NEVER commit secrets)
+.env
+.env*.local
+
+# Testing & coverage
+/coverage
+
+# Debug & OS files
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.DS_Store
+Thumbs.db
+*.tsbuildinfo
+next-env.d.ts

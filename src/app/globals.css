@@ -1,0 +1,181 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --font-serif: var(--font-newsreader), Georgia, "Times New Roman", serif;
+  --font-sans: var(--font-inter), system-ui, -apple-system, sans-serif;
+}
+
+:root {
+  --bg: #faf9f6;
+  --bg-elevated: #ffffff;
+  --bg-subtle: #f2efe9;
+  --bg-hover: #eae5dc;
+  --ink: #1c1917;
+  --ink-secondary: #57534e;
+  --ink-muted: #78716c;
+  --border: #e5dfd3;
+  --border-strong: #d4ccbd;
+  --accent: #3730a3;
+  --accent-soft: #eef2ff;
+  --ring: rgba(55, 48, 163, 0.25);
+
+  --lang-en-bg: #eef2ff;
+  --lang-en-text: #3730a3;
+  --lang-en-border: #c7d2fe;
+
+  --lang-hu-bg: #fff7ed;
+  --lang-hu-text: #b45309;
+  --lang-hu-border: #fed7aa;
+
+  --lang-sa-bg: #fefce8;
+  --lang-sa-text: #a16207;
+  --lang-sa-border: #fde68a;
+}
+
+.dark {
+  --bg: #121212;
+  --bg-elevated: #1b1a18;
+  --bg-subtle: #24221f;
+  --bg-hover: #2d2b27;
+  --ink: #f5f5f4;
+  --ink-secondary: #b8b3ab;
+  --ink-muted: #8c867e;
+  --border: #2e2b27;
+  --border-strong: #3f3b35;
+  --accent: #818cf8;
+  --accent-soft: rgba(99, 102, 241, 0.14);
+  --ring: rgba(129, 140, 248, 0.3);
+
+  --lang-en-bg: rgba(99, 102, 241, 0.16);
+  --lang-en-text: #a5b4fc;
+  --lang-en-border: rgba(129, 140, 248, 0.32);
+
+  --lang-hu-bg: rgba(234, 88, 12, 0.16);
+  --lang-hu-text: #fdba74;
+  --lang-hu-border: rgba(251, 146, 60, 0.32);
+
+  --lang-sa-bg: rgba(202, 138, 4, 0.16);
+  --lang-sa-text: #fde047;
+  --lang-sa-border: rgba(250, 204, 21, 0.3);
+}
+
+html {
+  background-color: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  min-height: 100dvh;
+  background-color: var(--bg);
+  color: var(--ink);
+  overflow-x: hidden;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.font-editorial {
+  font-family: var(--font-serif);
+}
+
+.surface-card {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+
+.surface-subtle {
+  background-color: var(--bg-subtle);
+}
+
+.border-hairline {
+  border-color: var(--border);
+}
+
+.text-ink {
+  color: var(--ink);
+}
+
+.text-ink-secondary {
+  color: var(--ink-secondary);
+}
+
+.text-ink-muted {
+  color: var(--ink-muted);
+}
+
+/* Smooth fade-up card arrival */
+@keyframes lexiconFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-up {
+  animation: lexiconFadeUp 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Skeleton shimmer */
+@keyframes lexiconShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.skeleton-line {
+  background: linear-gradient(
+    90deg,
+    var(--bg-subtle) 25%,
+    var(--bg-hover) 50%,
+    var(--bg-subtle) 75%
+  );
+  background-size: 200% 100%;
+  animation: lexiconShimmer 1.4s ease-in-out infinite;
+}
+
+/* Pronunciation equalizer bars */
+@keyframes eqPulse {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.eq-bar {
+  display: inline-block;
+  width: 2.5px;
+  height: 13px;
+  border-radius: 9999px;
+  background-color: currentColor;
+  transform-origin: bottom;
+  animation: eqPulse 0.7s ease-in-out infinite;
+}
+
+.eq-bar:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.eq-bar:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-up,
+  .skeleton-line,
+  .eq-bar {
+    animation: none;
+  }
+}

@@ -1,0 +1,462 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import {
+  ArrowLeft,
+  Check,
+  Clock,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+  Volume2,
+  Zap,
+} from "lucide-react";
+import { LanguageBadge } from "@/components/LanguageBadge";
+import { LANGUAGE_META, type LookupSource, type WordEntry } from "@/lib/types";
+
+function formatRelativeDate(iso: string): string {
+  const timestamp = Date.parse(iso);
+  if (Number.isNaN(timestamp)) return "";
+  const diffSec = Math.floor((Date.now() - timestamp) / 1000);
+  if (diffSec < 60) return "just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDays = Math.floor(diffHr / 24);
+  if (diffDays < 30) return `${diffDays}d ago`;
+  return new Date(timestamp).toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+export function WordCard({
+  entry,
+  source,
+  onSelectRelated,
+  onRefresh,
+  onDelete,
+  onBack,
+  backLabel,
+  refreshing = false,
+}: {
+  entry: WordEntry;
+  source?: LookupSource;
+  onSelectRelated: (word: string) => void;
+  onRefresh?: (entry: WordEntry) => void;
+  onDelete?: (entry: WordEntry) => Promise<void>;
+  onBack?: () => void;
+  backLabel?: string;
+  refreshing?: boolean;
+}) {
+  const [speaking, setSpeaking] = useState(false);
+  const [speechSupported, setSpeechSupported] = useState(true);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [copiedWord, setCopiedWord] = useState(false);
+
+  useEffect(() => {
+    setSpeechSupported(
+      typeof window !== "undefined" && "speechSynthesis" in window
+    );
+    return () => {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, [entry.id]);
+
+  useEffect(() => {
+    setConfirmDelete(false);
+  }, [entry.id]);
+
+  function handleSpeak() {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      return;
+    }
+
+    window.speechSynthesis.cancel();
+
+    if (speaking) {
+      setSpeaking(false);
+      return;
+    }
+
+    const utterance = new SpeechSynthesisUtterance(entry.word);
+    const targetLang = LANGUAGE_META[entry.language].speechLang;
+    utterance.lang = targetLang;
+    utterance.rate = entry.language === "english" ? 0.94 : 0.85;
+
+    const voices = window.speechSynthesis.getVoices();
+    const matchedVoice =
+      voices.find((v) => v.lang.toLowerCase() === targetLang.toLowerCase()) ??
+      voices.find((v) =>
+        v.lang.toLowerCase().startsWith(targetLang.split("-")[0] ?? "en")
+      ) ??
+      voices.find((v) => v.lang.toLowerCase().startsWith("en"));
+
+    if (matchedVoice) {
+      utterance.voice = matchedVoice;
+    }
+
+    utterance.onstart = () => setSpeaking(true);
+    utterance.onend = () => setSpeaking(false);
+    utterance.onerror = () => setSpeaking(false);
+
+    setSpeaking(true);
+    window.speechSynthesis.speak(utterance);
+  }
+
+  async function handleCopy() {
+    try {
+      await navigator.clipboard.writeText(entry.word);
+      setCopiedWord(true);
+      setTimeout(() => setCopiedWord(false), 1600);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  }
+
+  async function handleDeleteConfirmed() {
+    if (!onDelete || deleting) return;
+    setDeleting(true);
+    try {
+      await onDelete(entry);
+    } finally {
+      setDeleting(false);
+      setConfirmDelete(false);
+    }
+  }
+
+  return (
+    <article className="surface-card rounded-2xl p-5 shadow-xs sm:p-8 animate-fade-up">
+      {onBack ? (
+        <button
+          type="button"
+          onClick={onBack}
+          className="mb-4 inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-2 -ml-2 text-xs font-medium text-ink-secondary transition hover:bg-[var(--bg-subtle)] hover:text-ink"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          {backLabel ?? "Back"}
+        </button>
+      ) : null}
+
+      {/* Top metadata row */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <LanguageBadge language={entry.language} />
+
+          {source ? (
+            <span
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+                source === "cache"
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-300"
+                  : "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-300"
+              }`}
+            >
+              {source === "cache" ? (
+                <>
+                  <Zap className="h-3 w-3" />
+                  Cached · Instant
+                </>
+              ) : (
+                <>
+                  <Sparkles className="h-3 w-3" />
+                  AI Lookup
+                </>
+              )}
+            </span>
+          ) : null}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {onRefresh ? (
+            <button
+              type="button"
+              onClick={() => onRefresh(entry)}
+              disabled={refreshing}
+              title="Regenerate this entry with AI"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-hairline px-3 text-xs font-medium text-ink-secondary transition hover:bg-[var(--bg-subtle)] hover:text-ink disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
+              />
+              <span className="hidden sm:inline">
+                {refreshing ? "Refreshing..." : "Refresh with AI"}
+              </span>
+              <span className="sm:hidden">Refresh</span>
+            </button>
+          ) : null}
+
+          {onDelete ? (
+            confirmDelete ? (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={handleDeleteConfirmed}
+                  disabled={deleting}
+                  className="inline-flex min-h-[38px] items-center rounded-full bg-red-600 px-3 text-xs font-medium text-white transition hover:bg-red-700 disabled:opacity-50"
+                >
+                  {deleting ? "Removing..." : "Confirm"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(false)}
+                  className="inline-flex min-h-[38px] items-center rounded-full border border-hairline px-2.5 text-xs text-ink-secondary hover:bg-[var(--bg-subtle)]"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(true)}
+                aria-label="Delete saved word"
+                title="Remove from dictionary"
+                className="flex h-[38px] w-[38px] items-center justify-center rounded-full border border-hairline text-ink-muted transition hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:hover:border-red-900/50 dark:hover:bg-red-950/30 dark:hover:text-red-400"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )
+          ) : null}
+        </div>
+      </div>
+
+      {/* Headword & Pronunciation */}
+      <div className="mt-5">
+        <div className="flex flex-wrap items-baseline gap-3">
+          <button
+            type="button"
+            onClick={handleCopy}
+            title="Click to copy word"
+            className="text-left group"
+          >
+            <h2 className="font-editorial text-4xl leading-tight font-medium tracking-tight text-ink sm:text-5xl">
+              {entry.word}
+            </h2>
+          </button>
+          {copiedWord ? (
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+              <Check className="h-3.5 w-3.5" />
+              Copied
+            </span>
+          ) : null}
+        </div>
+
+        <div className="mt-3.5 flex flex-wrap items-center gap-x-3 gap-y-2.5">
+          <span className="text-base font-medium text-ink">
+            {entry.pronunciation_phonetic}
+          </span>
+
+          {entry.pronunciation_syllables ? (
+            <>
+              <span aria-hidden="true" className="text-ink-muted">
+                ·
+              </span>
+              <span className="text-sm text-ink-secondary">
+                {entry.pronunciation_syllables.replace(/-/g, "·")}
+              </span>
+            </>
+          ) : null}
+
+          <span aria-hidden="true" className="text-ink-muted">
+            ·
+          </span>
+          <span className="font-mono text-xs text-ink-muted">
+            {entry.pronunciation_ipa}
+          </span>
+
+          {speechSupported ? (
+            <button
+              type="button"
+              onClick={handleSpeak}
+              aria-label={speaking ? "Stop pronunciation" : "Listen to pronunciation"}
+              className={`ml-auto inline-flex min-h-[40px] items-center gap-2 rounded-full border px-3.5 text-xs font-medium transition sm:ml-1 ${
+                speaking
+                  ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "border-hairline bg-[var(--bg)] text-ink hover:bg-[var(--bg-subtle)]"
+              }`}
+            >
+              {speaking ? (
+                <span className="flex items-end gap-[2px]" aria-hidden="true">
+                  <span className="eq-bar" />
+                  <span className="eq-bar" />
+                  <span className="eq-bar" />
+                </span>
+              ) : (
+                <Volume2 className="h-3.5 w-3.5" />
+              )}
+              <span>{speaking ? "Speaking..." : "Listen"}</span>
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      <hr className="my-6 border-hairline" />
+
+      {/* Core Meaning */}
+      <section aria-labelledby={`meaning-${entry.id}`}>
+        <h3
+          id={`meaning-${entry.id}`}
+          className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase"
+        >
+          Core Meaning
+        </h3>
+        <p className="mt-2.5 text-[17px] leading-relaxed text-ink">
+          {entry.core_meaning}
+        </p>
+      </section>
+
+      {/* Parts of Speech & Grammatical Usage */}
+      {entry.parts_of_speech.length > 0 ? (
+        <section
+          aria-labelledby={`pos-${entry.id}`}
+          className="mt-7"
+        >
+          <h3
+            id={`pos-${entry.id}`}
+            className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase"
+          >
+            Parts of Speech &amp; Usage
+          </h3>
+          <div className="mt-3 grid gap-2.5">
+            {entry.parts_of_speech.map((item, idx) => (
+              <div
+                key={`${item.pos}-${idx}`}
+                className="flex flex-col gap-1 rounded-xl border border-hairline bg-[var(--bg)] px-4 py-3 sm:flex-row sm:items-baseline sm:gap-3"
+              >
+                <span className="shrink-0 font-editorial text-sm font-medium italic text-ink sm:w-28">
+                  {item.pos}
+                </span>
+                <span className="text-sm leading-relaxed text-ink-secondary">
+                  {item.usage_note}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {/* Contextual Meanings */}
+      {entry.contextual_meanings.length > 0 ? (
+        <section
+          aria-labelledby={`contexts-${entry.id}`}
+          className="mt-7"
+        >
+          <h3
+            id={`contexts-${entry.id}`}
+            className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase"
+          >
+            Meanings in Different Contexts
+          </h3>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            {entry.contextual_meanings.map((ctx, idx) => (
+              <div
+                key={`${ctx.context}-${idx}`}
+                className="rounded-xl border border-hairline bg-[var(--bg-subtle)]/55 p-4"
+              >
+                <p className="text-xs font-semibold text-ink">
+                  {ctx.context}
+                </p>
+                <p className="mt-1.5 text-sm leading-relaxed text-ink-secondary">
+                  {ctx.meaning}
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {/* Synonyms & Antonyms */}
+      {entry.synonyms.length > 0 || entry.antonyms.length > 0 ? (
+        <section className="mt-7 grid gap-5 sm:grid-cols-2">
+          {entry.synonyms.length > 0 ? (
+            <div>
+              <h3 className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
+                Synonyms
+              </h3>
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                {entry.synonyms.map((word) => (
+                  <button
+                    key={word}
+                    type="button"
+                    onClick={() => onSelectRelated(word)}
+                    className="inline-flex min-h-[38px] items-center rounded-full border border-hairline bg-[var(--bg)] px-3.5 text-sm text-ink transition hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
+                  >
+                    {word}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {entry.antonyms.length > 0 ? (
+            <div>
+              <h3 className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
+                Antonyms
+              </h3>
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                {entry.antonyms.map((word) => (
+                  <button
+                    key={word}
+                    type="button"
+                    onClick={() => onSelectRelated(word)}
+                    className="inline-flex min-h-[38px] items-center rounded-full border border-hairline bg-[var(--bg)] px-3.5 text-sm text-ink-secondary transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] hover:text-ink"
+                  >
+                    {word}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      {/* Example Sentences */}
+      {entry.examples.length > 0 ? (
+        <section
+          aria-labelledby={`examples-${entry.id}`}
+          className="mt-7"
+        >
+          <h3
+            id={`examples-${entry.id}`}
+            className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase"
+          >
+            Examples in Use
+          </h3>
+          <ol className="mt-3 space-y-3">
+            {entry.examples.map((ex, idx) => (
+              <li
+                key={idx}
+                className="rounded-xl border-l-2 border-amber-500/70 bg-[var(--bg)] px-4 py-3"
+              >
+                <p className="font-editorial text-[17px] leading-relaxed italic text-ink">
+                  &ldquo;{ex.sentence}&rdquo;
+                </p>
+                {ex.translation ? (
+                  <p className="mt-1.5 text-sm leading-relaxed text-ink-secondary">
+                    {ex.translation}
+                  </p>
+                ) : null}
+              </li>
+            ))}
+          </ol>
+        </section>
+      ) : null}
+
+      {/* Subtle footer */}
+      <footer className="mt-7 flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-4 text-xs text-ink-muted">
+        <span className="inline-flex items-center gap-1.5">
+          <Clock className="h-3.5 w-3.5" />
+          Viewed {formatRelativeDate(entry.last_searched_at)}
+        </span>
+        <span>
+          Searched {entry.search_count}{" "}
+          {entry.search_count === 1 ? "time" : "times"}
+        </span>
+      </footer>
+    </article>
+  );
+}
