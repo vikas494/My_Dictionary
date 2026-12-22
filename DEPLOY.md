@@ -9,7 +9,7 @@ Deploy your private English, Hindi/Urdu, and Sanskrit AI dictionary on **Vercel 
 1. Go to [Google AI Studio API Keys](https://aistudio.google.com/apikey).
 2. Sign in with your Google account.
 3. Click **Create API key** and copy the key (`AIza...`).
-4. This uses the free tier for `gemini-2.5-flash` (no billing setup required).
+4. This uses the free tier for `gemini-3.5-flash-lite` (no billing setup required). You can optionally override the model with `GEMINI_MODEL`.
 
 ---
 

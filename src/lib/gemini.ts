@@ -148,6 +148,8 @@ const RESPONSE_SCHEMA: Schema = {
   ],
 };
 
+const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+
 function sanitizeForPromptDelimiter(value: string): string {
   // Neutralize any angle brackets so user input can never break out of <target_word>.
   return value.replace(/[<>]/g, "").trim();
@@ -166,6 +168,7 @@ export async function lookupWordWithGemini(
   }
 
   const ai = new GoogleGenAI({ apiKey });
+  const model = process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
   const safeWord = sanitizeForPromptDelimiter(sanitizedWord);
 
   const userPrompt = [
@@ -177,7 +180,7 @@ export async function lookupWordWithGemini(
   let rawText: string | undefined;
   try {
     const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
+      model,
       contents: userPrompt,
       config: {
         systemInstruction: SYSTEM_INSTRUCTION,
@@ -190,10 +193,24 @@ export async function lookupWordWithGemini(
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Failed to reach Gemini API.";
-    if (/429|quota|rate limit/i.test(message)) {
+    console.error("Gemini API lookup failed:", { model, message });
+
+    if (/429|RESOURCE_EXHAUSTED|quota|rate limit/i.test(message)) {
       throw new AiServiceError(
         "Gemini free-tier rate limit reached. Please wait a moment and try again.",
         429
+      );
+    }
+    if (/401|403|API_KEY_INVALID|UNAUTHENTICATED|PERMISSION_DENIED/i.test(message)) {
+      throw new AiServiceError(
+        "Gemini API key was rejected. Check GEMINI_API_KEY in your environment variables.",
+        502
+      );
+    }
+    if (/404|NOT_FOUND/i.test(message)) {
+      throw new AiServiceError(
+        `Configured Gemini model (${model}) is unavailable. Set GEMINI_MODEL to a supported model.`,
+        502
       );
     }
     throw new AiServiceError("Unable to reach the AI dictionary service.", 502);
