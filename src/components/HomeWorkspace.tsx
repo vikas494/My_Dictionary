@@ -567,7 +567,9 @@ export function HomeWorkspace({
             setError(null);
           }}
           backLabel="Back to Home"
-          onSelectRelated={(word) => void executeLookup(word, { lang: "auto" })}
+          onSelectRelated={(word) =>
+            void executeLookup(word, { lang: selectedWord.language })
+          }
           onRefresh={(entry) =>
             void executeLookup(entry.word, {
               lang: entry.language,

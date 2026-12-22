@@ -206,7 +206,9 @@ export function DictionaryView({
             setError(null);
           }}
           backLabel={`Back to ${meta.label} Dictionary`}
-          onSelectRelated={(word) => void lookupWord(word, { lang: "auto" })}
+          onSelectRelated={(word) =>
+            void lookupWord(word, { lang: selectedWord.language })
+          }
           onRefresh={(entry) =>
             void lookupWord(entry.word, {
               lang: entry.language,

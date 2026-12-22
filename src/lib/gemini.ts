@@ -51,8 +51,17 @@ QUALITY & COMPLETENESS RULES:
 - Core meaning: Clear, crisp, accurate explanation in 1–3 concise sentences.
 - Parts of speech: 1–4 entries explaining grammatical role (Noun, Verb, Adjective, Adverb, etc.) and concise usage note.
 - Contextual meanings: 2–4 nuances contrasting everyday conversation vs. literary/poetic, formal, spiritual, or philosophical usage.
-- Synonyms & antonyms: 4–8 crisp, single-word or short-phrase entries strictly in English/Roman script (no definitions in parentheses).
-- Examples: 2 to 3 natural, memorable sentences. For Hindi/Urdu and Sanskrit, put the Romanized sentence in "sentence" and its faithful English translation in "translation". For English, provide natural sentences and leave "translation" empty string or omit it.`;
+- Synonyms & antonyms (CRITICAL — SAME LANGUAGE AS THE WORD, WRITTEN IN ROMAN SCRIPT):
+  - Every synonym and antonym MUST belong to the EXACT SAME language as the looked-up word — NEVER translate synonyms or antonyms into English when the word is Hindi/Urdu or Sanskrit!
+  - If language is "english": English synonyms & antonyms only (e.g., for "ephemeral": synonyms ["fleeting", "transient", "brief"], antonyms ["permanent", "enduring"]).
+  - If language is "hindi_urdu": Hindi/Urdu synonyms & antonyms written in Roman script ONLY (e.g., for "sukoon": synonyms ["chain", "itminaan", "qaraar", "shanti", "aaram"], antonyms ["bechaini", "iztiraab", "ashanti", "pareshani"]). NEVER output English words like "peace" or "calm" as synonyms for Hindi/Urdu words!
+  - If language is "sanskrit": Sanskrit synonyms & antonyms written in Roman script ONLY (e.g., for "ananda": synonyms ["harsha", "pramoda", "ullasa", "tosha", "sukha"], antonyms ["duhkha", "shoka", "vishada", "kheda"]). NEVER output English words like "joy" or "sorrow" as synonyms for Sanskrit words!
+  - Provide 4–8 crisp, single-word or short-phrase entries with no definitions in parentheses.
+- Examples (CRITICAL — SENTENCE IN THE SAME LANGUAGE AS THE WORD, WRITTEN IN ROMAN SCRIPT):
+  - Provide 2 to 3 natural, memorable sentences.
+  - If language is "english": "sentence" MUST be in English; omit "translation" or leave it empty.
+  - If language is "hindi_urdu": "sentence" MUST be a natural Hindi/Urdu sentence written in Roman script (e.g., "Shaam ki chai mein ajeeb sukoon milta hai.") and put its English translation in "translation".
+  - If language is "sanskrit": "sentence" MUST be a natural Sanskrit sentence written in Roman script (e.g., "Santoshah paramam sukham dadati.") and put its English translation in "translation".`;
 
 const RESPONSE_SCHEMA: Schema = {
   type: Type.OBJECT,
@@ -116,18 +125,31 @@ const RESPONSE_SCHEMA: Schema = {
     synonyms: {
       type: Type.ARRAY,
       items: { type: Type.STRING },
+      description:
+        "4-8 synonyms in the EXACT SAME language as the word (Hindi/Urdu words for hindi_urdu, Sanskrit words for sanskrit, English words for english), written strictly in Roman/English script. Never use English synonyms for Hindi/Urdu or Sanskrit words.",
     },
     antonyms: {
       type: Type.ARRAY,
       items: { type: Type.STRING },
+      description:
+        "4-8 antonyms in the EXACT SAME language as the word (Hindi/Urdu words for hindi_urdu, Sanskrit words for sanskrit, English words for english), written strictly in Roman/English script. Never use English antonyms for Hindi/Urdu or Sanskrit words.",
     },
     examples: {
       type: Type.ARRAY,
       items: {
         type: Type.OBJECT,
         properties: {
-          sentence: { type: Type.STRING },
-          translation: { type: Type.STRING, nullable: true },
+          sentence: {
+            type: Type.STRING,
+            description:
+              "Example sentence written in the EXACT SAME language as the word, strictly in Roman/English script.",
+          },
+          translation: {
+            type: Type.STRING,
+            nullable: true,
+            description:
+              "English translation for Hindi/Urdu and Sanskrit sentences; null/empty for English.",
+          },
         },
         required: ["sentence"],
       },
@@ -252,9 +274,21 @@ export async function lookupWordWithGemini(
   }
 
   const canonicalDisplayWord = entry.word.trim();
+  const normalizedTarget = normalizeWord(safeWord);
+  const cleanList = (items: string[]) =>
+    Array.from(
+      new Set(
+        items
+          .map((item) => item.trim())
+          .filter(
+            (item) => item.length > 0 && normalizeWord(item) !== normalizedTarget
+          )
+      )
+    );
+
   return {
     word: canonicalDisplayWord,
-    normalized_word: normalizeWord(safeWord),
+    normalized_word: normalizedTarget,
     language: entry.language,
     pronunciation_phonetic: entry.pronunciation_phonetic.trim(),
     pronunciation_syllables: entry.pronunciation_syllables.trim(),
@@ -262,8 +296,8 @@ export async function lookupWordWithGemini(
     core_meaning: entry.core_meaning.trim(),
     parts_of_speech: entry.parts_of_speech,
     contextual_meanings: entry.contextual_meanings,
-    synonyms: Array.from(new Set(entry.synonyms.map((s) => s.trim()).filter(Boolean))),
-    antonyms: Array.from(new Set(entry.antonyms.map((a) => a.trim()).filter(Boolean))),
+    synonyms: cleanList(entry.synonyms),
+    antonyms: cleanList(entry.antonyms),
     examples: entry.examples.map((ex) => ({
       sentence: ex.sentence.trim(),
       ...(ex.translation?.trim() ? { translation: ex.translation.trim() } : {}),
