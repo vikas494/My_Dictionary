@@ -10,6 +10,8 @@ import {
 } from "lucide-react";
 import { AppShell, type LanguageCounts } from "@/components/AppShell";
 import { LanguageBadge } from "@/components/LanguageBadge";
+import { SelectableWordItem } from "@/components/SelectableWordItem";
+import { SelectionToolbar } from "@/components/SelectionToolbar";
 import { WordCard } from "@/components/WordCard";
 import { WordCardSkeleton } from "@/components/WordCardSkeleton";
 import {
@@ -51,6 +53,38 @@ export function DictionaryView({
   const [searchingTerm, setSearchingTerm] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+
+  const toggleSelected = useCallback((id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      if (next.size === 0) {
+        setSelectionMode(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const enterSelectionWith = useCallback((id: string) => {
+    setSelectionMode(true);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  }, []);
+
+  const exitSelection = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+  }, []);
 
   const filteredAndSorted = useMemo(() => {
     const q = filterQuery.trim().toLowerCase();
@@ -181,6 +215,33 @@ export function DictionaryView({
     [reloadDictionary]
   );
 
+  const handleBulkDelete = useCallback(async () => {
+    if (selectedIds.size === 0 || bulkDeleting) return;
+    setBulkDeleting(true);
+    setError(null);
+    const ids = Array.from(selectedIds);
+    try {
+      const res = await fetch("/api/words/bulk-delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setError(data.error ?? "Failed to delete selected words.");
+        return;
+      }
+      const deletedSet = new Set(ids);
+      setWords((prev) => prev.filter((item) => !deletedSet.has(item.id)));
+      exitSelection();
+      void reloadDictionary();
+    } catch {
+      setError("Network error while deleting selected words.");
+    } finally {
+      setBulkDeleting(false);
+    }
+  }, [bulkDeleting, exitSelection, reloadDictionary, selectedIds]);
+
   return (
     <AppShell counts={counts}>
       {dbWarning ? (
@@ -226,6 +287,11 @@ export function DictionaryView({
                 <LanguageBadge language={language} />
                 <span className="text-xs text-ink-muted">
                   {words.length} saved {words.length === 1 ? "entry" : "entries"}
+                  {words.length > 0
+                    ? selectionMode
+                      ? " · Tap words to select"
+                      : " · Hold to select"
+                    : ""}
                 </span>
               </div>
               <h1 className="font-editorial text-3xl font-medium tracking-tight text-ink sm:text-4xl">
@@ -315,36 +381,47 @@ export function DictionaryView({
 
           {/* Word list */}
           {filteredAndSorted.length > 0 ? (
-            <div className="space-y-6">
+            <div className={`space-y-6 ${selectionMode ? "pb-20" : ""}`}>
               {groupedEntries.map((group) => (
                 <section key={group.letter}>
                   <h2 className="mb-2.5 border-b border-hairline pb-1.5 font-editorial text-lg font-medium text-ink-secondary">
                     {group.letter}
                   </h2>
                   <div className="grid gap-2.5">
-                    {group.items.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedWord(item);
-                          setLookupSource("cache");
-                        }}
-                        className="surface-card group flex min-h-[72px] w-full flex-col items-start gap-1 rounded-2xl px-4 py-3.5 text-left transition hover:border-[var(--border-strong)] hover:shadow-xs sm:flex-row sm:items-baseline sm:justify-between sm:gap-4"
-                      >
-                        <div className="flex flex-wrap items-baseline gap-2.5">
-                          <span className="font-editorial text-xl font-medium text-ink transition group-hover:text-[var(--accent)]">
-                            {item.word}
-                          </span>
-                          <span className="text-xs text-ink-muted">
-                            {item.pronunciation_phonetic}
-                          </span>
-                        </div>
-                        <p className="line-clamp-1 text-sm text-ink-secondary sm:max-w-[55%] sm:text-right">
-                          {item.core_meaning}
-                        </p>
-                      </button>
-                    ))}
+                    {group.items.map((item) => {
+                      const isSelected = selectedIds.has(item.id);
+                      return (
+                        <SelectableWordItem
+                          key={item.id}
+                          selected={isSelected}
+                          selectionMode={selectionMode}
+                          onLongPress={() => enterSelectionWith(item.id)}
+                          onPress={() => {
+                            if (selectionMode) {
+                              toggleSelected(item.id);
+                            } else {
+                              setSelectedWord(item);
+                              setLookupSource("cache");
+                            }
+                          }}
+                          className="surface-card group flex min-h-[72px] w-full items-center gap-3 rounded-2xl px-4 py-3.5 text-left transition hover:border-[var(--border-strong)] hover:shadow-xs"
+                        >
+                          <div className="flex min-w-0 flex-1 flex-col items-start gap-1 sm:flex-row sm:items-baseline sm:justify-between sm:gap-4">
+                            <div className="flex flex-wrap items-baseline gap-2.5">
+                              <span className="font-editorial text-xl font-medium text-ink transition group-hover:text-[var(--accent)]">
+                                {item.word}
+                              </span>
+                              <span className="text-xs text-ink-muted">
+                                {item.pronunciation_phonetic}
+                              </span>
+                            </div>
+                            <p className="line-clamp-1 text-sm text-ink-secondary sm:max-w-[55%] sm:text-right">
+                              {item.core_meaning}
+                            </p>
+                          </div>
+                        </SelectableWordItem>
+                      );
+                    })}
                   </div>
                 </section>
               ))}
@@ -387,6 +464,22 @@ export function DictionaryView({
               </div>
             </div>
           )}
+          {selectionMode ? (
+            <SelectionToolbar
+              selectedCount={selectedIds.size}
+              totalCount={filteredAndSorted.length}
+              deleting={bulkDeleting}
+              onSelectAllToggle={() => {
+                if (selectedIds.size === filteredAndSorted.length) {
+                  setSelectedIds(new Set());
+                } else {
+                  setSelectedIds(new Set(filteredAndSorted.map((w) => w.id)));
+                }
+              }}
+              onDelete={handleBulkDelete}
+              onCancel={exitSelection}
+            />
+          ) : null}
         </div>
       )}
     </AppShell>

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, ilike, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { words, type WordRow } from "@/db/schema";
 import type {
@@ -32,6 +32,7 @@ export interface WordRepository {
   }): Promise<WordEntry[]>;
   getById(id: string): Promise<WordEntry | null>;
   deleteById(id: string): Promise<boolean>;
+  deleteManyByIds(ids: string[]): Promise<number>;
   countByLanguage(): Promise<Record<Language | "total", number>>;
 }
 
@@ -263,6 +264,16 @@ export class DrizzleWordRepository implements WordRepository {
     return rows.length > 0;
   }
 
+  async deleteManyByIds(ids: string[]): Promise<number> {
+    if (ids.length === 0) return 0;
+    const db = getDb();
+    const rows = await db
+      .delete(words)
+      .where(inArray(words.id, ids))
+      .returning({ id: words.id });
+    return rows.length;
+  }
+
   async countByLanguage(): Promise<Record<Language | "total", number>> {
     const db = getDb();
     const rows = await db
@@ -436,6 +447,19 @@ export class InMemoryWordRepository implements WordRepository {
     if (idx === -1) return false;
     this.items.splice(idx, 1);
     return true;
+  }
+
+  async deleteManyByIds(ids: string[]): Promise<number> {
+    const target = new Set(ids);
+    let deleted = 0;
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const item = this.items[i];
+      if (item && target.has(item.id)) {
+        this.items.splice(i, 1);
+        deleted += 1;
+      }
+    }
+    return deleted;
   }
 
   async countByLanguage(): Promise<Record<Language | "total", number>> {

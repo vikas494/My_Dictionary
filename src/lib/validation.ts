@@ -126,6 +126,14 @@ export const exportQuerySchema = z.object({
 
 export const uuidParamSchema = z.string().uuid("Invalid word identifier.");
 
+export const bulkDeleteSchema = z.object({
+  ids: z
+    .array(z.string().uuid("Invalid word identifier."))
+    .min(1, "Select at least one word to delete.")
+    .max(200, "Cannot delete more than 200 words at once.")
+    .transform((ids) => Array.from(new Set(ids))),
+});
+
 export const loginRequestSchema = z.object({
   password: z
     .string()

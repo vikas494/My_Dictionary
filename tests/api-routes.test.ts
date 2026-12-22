@@ -10,6 +10,7 @@ import {
   DELETE as wordDelete,
   GET as wordGet,
 } from "@/app/api/words/[id]/route";
+import { POST as bulkDeletePost } from "@/app/api/words/bulk-delete/route";
 import { AUTH_SESSION_COOKIE, createSessionToken, hashPassword } from "@/lib/auth";
 
 const TEST_PASSWORD = "lexicon-test-password-123";
@@ -67,6 +68,19 @@ describe("API route auth guards & login flow", () => {
       new NextRequest("http://localhost:3000/api/export?language=all&format=csv")
     );
     expect(exportRes.status).toBe(401);
+
+    const bulkRes = await bulkDeletePost(
+      new NextRequest("http://localhost:3000/api/words/bulk-delete", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          host: "localhost:3000",
+          origin: "http://localhost:3000",
+        },
+        body: JSON.stringify({ ids: [TEST_UUID] }),
+      })
+    );
+    expect(bulkRes.status).toBe(401);
   });
 
   it("reports authenticated=false before login and true with a valid session cookie", async () => {
@@ -181,6 +195,22 @@ describe("API route auth guards & login flow", () => {
     const res = await wordGet(badReq, {
       params: Promise.resolve({ id: "not-a-uuid" }),
     });
+    expect(res.status).toBe(400);
+  });
+
+  it("rejects empty or invalid bulk-delete payloads with 400 when authenticated", async () => {
+    const token = await createSessionToken();
+    const emptyReq = new NextRequest("http://localhost:3000/api/words/bulk-delete", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        host: "localhost:3000",
+        origin: "http://localhost:3000",
+        cookie: `${AUTH_SESSION_COOKIE}=${token}`,
+      },
+      body: JSON.stringify({ ids: [] }),
+    });
+    const res = await bulkDeletePost(emptyReq);
     expect(res.status).toBe(400);
   });
 });

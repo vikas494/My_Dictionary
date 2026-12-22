@@ -12,6 +12,8 @@ import {
 } from "lucide-react";
 import { AppShell, type LanguageCounts } from "@/components/AppShell";
 import { LanguageBadge } from "@/components/LanguageBadge";
+import { SelectableWordItem } from "@/components/SelectableWordItem";
+import { SelectionToolbar } from "@/components/SelectionToolbar";
 import { WordCard } from "@/components/WordCard";
 import { WordCardSkeleton } from "@/components/WordCardSkeleton";
 import {
@@ -66,6 +68,38 @@ export function HomeWorkspace({
   const [searchingTerm, setSearchingTerm] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+
+  const toggleSelected = useCallback((id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      if (next.size === 0) {
+        setSelectionMode(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const enterSelectionWith = useCallback((id: string) => {
+    setSelectionMode(true);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  }, []);
+
+  const exitSelection = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+  }, []);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const searchBoxRef = useRef<HTMLDivElement>(null);
@@ -321,6 +355,33 @@ export function HomeWorkspace({
     },
     [refreshCountsAndRecent]
   );
+
+  const handleBulkDelete = useCallback(async () => {
+    if (selectedIds.size === 0 || bulkDeleting) return;
+    setBulkDeleting(true);
+    setError(null);
+    const ids = Array.from(selectedIds);
+    try {
+      const res = await fetch("/api/words/bulk-delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setError(data.error ?? "Failed to delete selected words.");
+        return;
+      }
+      const deletedSet = new Set(ids);
+      setRecentWords((prev) => prev.filter((item) => !deletedSet.has(item.id)));
+      exitSelection();
+      void refreshCountsAndRecent();
+    } catch {
+      setError("Network error while deleting selected words.");
+    } finally {
+      setBulkDeleting(false);
+    }
+  }, [bulkDeleting, exitSelection, refreshCountsAndRecent, selectedIds]);
 
   function handleInputKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
     if (!dropdownOpen && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
@@ -605,39 +666,54 @@ export function HomeWorkspace({
           </section>
 
           {/* Recent Searched Words */}
-          <section className="mx-auto mt-10 max-w-2xl">
-            <div className="mb-3.5 flex items-center justify-between">
+          <section className={`mx-auto mt-10 max-w-2xl ${selectionMode ? "pb-20" : ""}`}>
+            <div className="mb-3.5 flex items-center justify-between gap-2">
               <h2 className="flex items-center gap-2 text-xs font-semibold tracking-wider text-ink-muted uppercase">
                 <Clock className="h-3.5 w-3.5" />
                 Recent Searches
               </h2>
               {recentWords.length > 0 ? (
                 <span className="text-xs text-ink-muted">
-                  Instant · 0 API cost
+                  {selectionMode
+                    ? "Tap cards to select"
+                    : "Hold to select · Instant"}
                 </span>
               ) : null}
             </div>
 
             {recentWords.length > 0 ? (
               <div className="grid gap-2.5 sm:grid-cols-2">
-                {recentWords.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => void openSavedWordInstant(item.id, item)}
-                    className="surface-card group flex min-h-[82px] flex-col items-start justify-between rounded-2xl p-4 text-left transition hover:border-[var(--border-strong)] hover:shadow-xs"
-                  >
-                    <div className="flex w-full items-center justify-between gap-2">
-                      <span className="font-editorial text-xl font-medium text-ink group-hover:text-[var(--accent)] transition">
-                        {item.word}
-                      </span>
-                      <LanguageBadge language={item.language} compact />
-                    </div>
-                    <p className="mt-1.5 line-clamp-1 w-full text-xs text-ink-secondary">
-                      {item.core_meaning}
-                    </p>
-                  </button>
-                ))}
+                {recentWords.map((item) => {
+                  const isSelected = selectedIds.has(item.id);
+                  return (
+                    <SelectableWordItem
+                      key={item.id}
+                      selected={isSelected}
+                      selectionMode={selectionMode}
+                      onLongPress={() => enterSelectionWith(item.id)}
+                      onPress={() => {
+                        if (selectionMode) {
+                          toggleSelected(item.id);
+                        } else {
+                          void openSavedWordInstant(item.id, item);
+                        }
+                      }}
+                      className="surface-card group flex min-h-[82px] items-start gap-3 rounded-2xl p-4 text-left transition hover:border-[var(--border-strong)] hover:shadow-xs"
+                    >
+                      <div className="flex min-w-0 flex-1 flex-col justify-between">
+                        <div className="flex w-full items-center justify-between gap-2">
+                          <span className="font-editorial text-xl font-medium text-ink transition group-hover:text-[var(--accent)]">
+                            {item.word}
+                          </span>
+                          <LanguageBadge language={item.language} compact />
+                        </div>
+                        <p className="mt-1.5 line-clamp-1 w-full text-xs text-ink-secondary">
+                          {item.core_meaning}
+                        </p>
+                      </div>
+                    </SelectableWordItem>
+                  );
+                })}
               </div>
             ) : (
               <div className="surface-card rounded-2xl p-6 text-center">
@@ -670,6 +746,23 @@ export function HomeWorkspace({
               </div>
             )}
           </section>
+
+          {selectionMode ? (
+            <SelectionToolbar
+              selectedCount={selectedIds.size}
+              totalCount={recentWords.length}
+              deleting={bulkDeleting}
+              onSelectAllToggle={() => {
+                if (selectedIds.size === recentWords.length) {
+                  setSelectedIds(new Set());
+                } else {
+                  setSelectedIds(new Set(recentWords.map((w) => w.id)));
+                }
+              }}
+              onDelete={handleBulkDelete}
+              onCancel={exitSelection}
+            />
+          ) : null}
         </>
       )}
     </AppShell>

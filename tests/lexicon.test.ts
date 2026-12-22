@@ -15,6 +15,7 @@ import {
 import type { NewWordInput } from "@/lib/types";
 import {
   aiWordPayloadSchema,
+  bulkDeleteSchema,
   containsNonRomanScript,
   normalizeWord,
   searchRequestSchema,
@@ -338,6 +339,24 @@ describe("DB-first caching & dictionary sorting", () => {
       sanskrit: 3,
       total: 4,
     });
+  });
+
+  it("bulk-deletes multiple selected words and validates UUID arrays", async () => {
+    const repo = new InMemoryWordRepository();
+    const w1 = await repo.upsertWord(makeWordInput({ word: "Ananda", language: "sanskrit" }));
+    const w2 = await repo.upsertWord(makeWordInput({ word: "Dharma", language: "sanskrit" }));
+    const w3 = await repo.upsertWord(makeWordInput({ word: "Sukoon", language: "hindi_urdu" }));
+
+    expect(bulkDeleteSchema.safeParse({ ids: [] }).success).toBe(false);
+    expect(bulkDeleteSchema.safeParse({ ids: ["not-a-uuid"] }).success).toBe(false);
+    const deduped = bulkDeleteSchema.parse({ ids: [w1.id, w1.id, w2.id] });
+    expect(deduped.ids).toEqual([w1.id, w2.id]);
+
+    const deletedCount = await repo.deleteManyByIds(deduped.ids);
+    expect(deletedCount).toBe(2);
+
+    const remaining = await repo.listWords({ language: "all", sort: "az" });
+    expect(remaining.map((w) => w.id)).toEqual([w3.id]);
   });
 });
 
