@@ -141,48 +141,100 @@ export const loginRequestSchema = z.object({
     .max(256, "Password is too long."),
 });
 
+function coerceLanguage(value: unknown): Language | null {
+  if (typeof value !== "string") return null;
+  const cleaned = value.trim().toLowerCase().replace(/[\s\-/]+/g, "_");
+  if (cleaned === "english" || cleaned === "en") return "english";
+  if (
+    cleaned === "hindi_urdu" ||
+    cleaned === "hindi" ||
+    cleaned === "urdu" ||
+    cleaned === "hindustani"
+  ) {
+    return "hindi_urdu";
+  }
+  if (cleaned === "sanskrit" || cleaned === "sa") return "sanskrit";
+  return null;
+}
+
+const resilientText = (maxLen: number) =>
+  z
+    .string()
+    .nullish()
+    .transform((v) => (v ?? "").trim().slice(0, maxLen));
+
+const optionalResilientText = (maxLen: number) =>
+  z
+    .string()
+    .nullish()
+    .transform((v) => {
+      const trimmed = (v ?? "").trim().slice(0, maxLen);
+      return trimmed.length > 0 ? trimmed : undefined;
+    });
+
 export const aiWordSuccessSchema = z.object({
-  error: z.null().optional(),
-  word: z.string().trim().min(1).max(80),
-  language: languageSchema,
-  pronunciation_phonetic: z.string().trim().min(1).max(160),
-  pronunciation_syllables: z.string().trim().max(160).default(""),
-  pronunciation_ipa: z.string().trim().min(1).max(160),
-  core_meaning: z.string().trim().min(1).max(1200),
+  error: z.string().nullish(),
+  reason: z.string().nullish(),
+  word: z.string().trim().min(1).transform((v) => v.slice(0, 80)),
+  language: z.preprocess(coerceLanguage, languageSchema),
+  pronunciation_phonetic: resilientText(160),
+  pronunciation_syllables: resilientText(160),
+  pronunciation_ipa: resilientText(160),
+  core_meaning: z.string().trim().min(1).transform((v) => v.slice(0, 1600)),
   parts_of_speech: z
     .array(
       z.object({
-        pos: z.string().trim().min(1).max(60),
-        usage_note: z.string().trim().min(1).max(400),
+        pos: z.string().trim().transform((v) => v.slice(0, 60)),
+        usage_note: z.string().trim().transform((v) => v.slice(0, 500)),
       })
     )
-    .min(1)
-    .max(8),
+    .default([])
+    .transform((items) =>
+      items.filter((i) => i.pos.length > 0 && i.usage_note.length > 0).slice(0, 8)
+    ),
   contextual_meanings: z
     .array(
       z.object({
-        context: z.string().trim().min(1).max(120),
-        meaning: z.string().trim().min(1).max(500),
+        context: z.string().trim().transform((v) => v.slice(0, 120)),
+        meaning: z.string().trim().transform((v) => v.slice(0, 600)),
       })
     )
-    .min(1)
-    .max(8),
-  synonyms: z.array(z.string().trim().min(1).max(60)).max(12),
-  antonyms: z.array(z.string().trim().min(1).max(60)).max(12),
+    .default([])
+    .transform((items) =>
+      items.filter((i) => i.context.length > 0 && i.meaning.length > 0).slice(0, 8)
+    ),
+  synonyms: z
+    .array(z.string().nullish())
+    .default([])
+    .transform((items) =>
+      items
+        .map((s) => (s ?? "").trim().slice(0, 60))
+        .filter((s) => s.length > 0)
+        .slice(0, 12)
+    ),
+  antonyms: z
+    .array(z.string().nullish())
+    .default([])
+    .transform((items) =>
+      items
+        .map((s) => (s ?? "").trim().slice(0, 60))
+        .filter((s) => s.length > 0)
+        .slice(0, 12)
+    ),
   examples: z
     .array(
       z.object({
-        sentence: z.string().trim().min(1).max(400),
-        translation: z.string().trim().max(400).optional(),
+        sentence: z.string().trim().transform((v) => v.slice(0, 500)),
+        translation: optionalResilientText(500),
       })
     )
-    .min(2)
-    .max(4),
+    .default([])
+    .transform((items) => items.filter((i) => i.sentence.length > 0).slice(0, 4)),
 });
 
 export const aiWordErrorSchema = z.object({
   error: z.literal("INVALID_WORD"),
-  reason: z.string().trim().max(240).optional(),
+  reason: optionalResilientText(240),
 });
 
 export const aiWordPayloadSchema = z.union([

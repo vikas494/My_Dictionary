@@ -166,6 +166,36 @@ describe("Input validation & prompt-injection defense", () => {
     }
   });
 
+  it("accepts nullable AI fields like translation: null, error: null, reason: null, and extra items gracefully", () => {
+    const fogPayload = aiWordPayloadSchema.parse({
+      word: "Fog",
+      language: "ENGLISH",
+      error: null,
+      reason: null,
+      pronunciation_phonetic: "FOG",
+      pronunciation_syllables: null,
+      pronunciation_ipa: "/fɒɡ/",
+      core_meaning: "A thick cloud of tiny water droplets near the ground.",
+      parts_of_speech: [{ pos: "Noun", usage_note: "Weather condition." }],
+      contextual_meanings: [{ context: "Meteorological", meaning: "Dense low cloud." }],
+      synonyms: Array.from({ length: 15 }, (_, i) => `syn${i}`),
+      antonyms: ["clarity", null, ""],
+      examples: [
+        { sentence: "A dense fog rolled in from the sea.", translation: null },
+      ],
+    });
+    if (fogPayload.error === "INVALID_WORD") {
+      throw new Error("Expected valid word entry");
+    }
+    const entry = fogPayload as Exclude<typeof fogPayload, { error: "INVALID_WORD" }>;
+    expect(entry.language).toBe("english");
+    expect(entry.pronunciation_syllables).toBe("");
+    expect(entry.synonyms.length).toBe(12);
+    expect(entry.antonyms).toEqual(["clarity"]);
+    expect(entry.examples[0]?.translation).toBeUndefined();
+    expect(verifyEnglishScriptOnly(entry)).toBe(true);
+  });
+
   it("detects non-Roman scripts in AI responses", () => {
     expect(containsNonRomanScript("Peace and sukoon")).toBe(false);
     expect(containsNonRomanScript("सुकून")).toBe(true);

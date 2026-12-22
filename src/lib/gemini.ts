@@ -177,6 +177,54 @@ function sanitizeForPromptDelimiter(value: string): string {
   return value.replace(/[<>]/g, "").trim();
 }
 
+function stripJsonCodeFences(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return fenced?.[1]?.trim() ?? trimmed;
+}
+
+function isTransientGeminiError(message: string): boolean {
+  return /503|500|502|504|UNAVAILABLE|INTERNAL|high demand|overloaded|fetch failed|timeout|ECONNRESET/i.test(
+    message
+  );
+}
+
+async function generateWithRetry(
+  ai: GoogleGenAI,
+  model: string,
+  userPrompt: string
+): Promise<string | undefined> {
+  const maxAttempts = 2;
+  let lastError: unknown;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: userPrompt,
+        config: {
+          systemInstruction: SYSTEM_INSTRUCTION,
+          responseMimeType: "application/json",
+          responseSchema: RESPONSE_SCHEMA,
+          temperature: 0.2,
+        },
+      });
+      return response.text;
+    } catch (error) {
+      lastError = error;
+      const message =
+        error instanceof Error ? error.message : String(error ?? "");
+      if (attempt < maxAttempts && isTransientGeminiError(message)) {
+        await new Promise((resolve) => setTimeout(resolve, 650));
+        continue;
+      }
+      throw error;
+    }
+  }
+
+  throw lastError;
+}
+
 export async function lookupWordWithGemini(
   sanitizedWord: string,
   languageHint: LanguageFilter
@@ -201,17 +249,7 @@ export async function lookupWordWithGemini(
 
   let rawText: string | undefined;
   try {
-    const response = await ai.models.generateContent({
-      model,
-      contents: userPrompt,
-      config: {
-        systemInstruction: SYSTEM_INSTRUCTION,
-        responseMimeType: "application/json",
-        responseSchema: RESPONSE_SCHEMA,
-        temperature: 0.2,
-      },
-    });
-    rawText = response.text;
+    rawText = await generateWithRetry(ai, model, userPrompt);
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Failed to reach Gemini API.";
@@ -235,6 +273,12 @@ export async function lookupWordWithGemini(
         502
       );
     }
+    if (isTransientGeminiError(message)) {
+      throw new AiServiceError(
+        "Gemini is briefly busy right now. Please tap Search again in a few seconds.",
+        503
+      );
+    }
     throw new AiServiceError("Unable to reach the AI dictionary service.", 502);
   }
 
@@ -244,27 +288,69 @@ export async function lookupWordWithGemini(
 
   let parsedJson: unknown;
   try {
-    parsedJson = JSON.parse(rawText);
+    parsedJson = JSON.parse(stripJsonCodeFences(rawText));
   } catch {
+    console.error("Gemini malformed JSON:", rawText.slice(0, 500));
     throw new AiServiceError("AI returned malformed JSON data.", 502);
   }
 
-  const validation = aiWordPayloadSchema.safeParse(parsedJson);
+  // Handle explicit INVALID_WORD responses cleanly before validating dictionary fields.
+  if (
+    parsedJson &&
+    typeof parsedJson === "object" &&
+    "error" in parsedJson &&
+    (parsedJson as { error?: unknown }).error === "INVALID_WORD"
+  ) {
+    const reason =
+      "reason" in parsedJson &&
+      typeof (parsedJson as { reason?: unknown }).reason === "string"
+        ? (parsedJson as { reason: string }).reason.trim()
+        : "";
+    throw new InvalidWordError(
+      reason || "Please enter a valid English, Hindi/Urdu, or Sanskrit word."
+    );
+  }
+
+  // Fill safe fallback if Gemini omits word/language despite schema.
+  const normalizedPayload =
+    parsedJson && typeof parsedJson === "object" && !Array.isArray(parsedJson)
+      ? {
+          ...(parsedJson as Record<string, unknown>),
+          word:
+            typeof (parsedJson as Record<string, unknown>).word === "string" &&
+            ((parsedJson as Record<string, unknown>).word as string).trim().length > 0
+              ? (parsedJson as Record<string, unknown>).word
+              : safeWord,
+          language:
+            (parsedJson as Record<string, unknown>).language ??
+            (languageHint === "auto" ? "english" : languageHint),
+        }
+      : parsedJson;
+
+  const validation = aiWordPayloadSchema.safeParse(normalizedPayload);
   if (!validation.success) {
+    console.error("Gemini schema mismatch:", {
+      word: safeWord,
+      issues: validation.error.issues,
+      sample: rawText.slice(0, 500),
+    });
     throw new AiServiceError(
-      "AI response did not match the expected dictionary schema.",
+      "AI response was incomplete. Please try searching again.",
       502
     );
   }
 
-  if ("error" in validation.data && validation.data.error === "INVALID_WORD") {
+  if (validation.data.error === "INVALID_WORD") {
     throw new InvalidWordError(
       validation.data.reason ??
         "Please enter a valid English, Hindi/Urdu, or Sanskrit word."
     );
   }
 
-  const entry = validation.data;
+  const entry = validation.data as Exclude<
+    typeof validation.data,
+    { error: "INVALID_WORD" }
+  >;
 
   if (!verifyEnglishScriptOnly(entry)) {
     throw new AiServiceError(
@@ -290,9 +376,9 @@ export async function lookupWordWithGemini(
     word: canonicalDisplayWord,
     normalized_word: normalizedTarget,
     language: entry.language,
-    pronunciation_phonetic: entry.pronunciation_phonetic.trim(),
+    pronunciation_phonetic: entry.pronunciation_phonetic.trim() || canonicalDisplayWord,
     pronunciation_syllables: entry.pronunciation_syllables.trim(),
-    pronunciation_ipa: entry.pronunciation_ipa.trim(),
+    pronunciation_ipa: entry.pronunciation_ipa.trim() || `/${normalizedTarget}/`,
     core_meaning: entry.core_meaning.trim(),
     parts_of_speech: entry.parts_of_speech,
     contextual_meanings: entry.contextual_meanings,
