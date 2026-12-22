@@ -431,24 +431,28 @@ export function HomeWorkspace({
       {/* Editorial hero header (compacts subtly when viewing a word) */}
       <section className={selectedWord || searching ? "mb-5" : "mb-7 pt-2 sm:pt-6"}>
         {!selectedWord && !searching ? (
-          <div className="mb-6 text-center">
-            <h1 className="font-editorial text-4xl font-medium tracking-tight text-ink sm:text-5xl">
-              Discover a word.
+          <div className="mb-7 text-center">
+            <div className="hero-badge mx-auto mb-4 inline-flex items-center gap-2 rounded-full px-3.5 py-1 text-[11px] font-medium tracking-wide text-ink-secondary">
+              <Sparkles className="h-3 w-3 text-amber-500" />
+              <span>English · Hindi/Urdu · Sanskrit</span>
+            </div>
+            <h1 className="font-editorial text-4xl font-medium tracking-tight text-ink sm:text-[54px] sm:leading-[1.08]">
+              Discover a word<span className="wordmark-dot">.</span>
             </h1>
-            <p className="mx-auto mt-2.5 max-w-md text-sm leading-relaxed text-ink-secondary sm:text-[15px]">
-              Search English, Hindi/Urdu, or Sanskrit in Roman script — saved
-              locally for instant future lookups.
+            <p className="mx-auto mt-3 max-w-md text-sm leading-relaxed text-ink-secondary sm:text-[15px]">
+              Search any word in Roman script — saved locally for instant,
+              zero-cost future lookups.
             </p>
           </div>
         ) : null}
 
-        {/* Prominent Search Bar with Live Suggestions */}
+        {/* Prominent Glowing Search Bar with Live Suggestions */}
         <div ref={searchBoxRef} className="relative mx-auto max-w-2xl">
-          <div className="surface-card flex flex-col gap-2 rounded-2xl p-2 shadow-sm transition focus-within:border-[var(--accent)] focus-within:ring-3 focus-within:ring-[var(--ring)] sm:flex-row sm:items-center">
+          <div className="search-shell flex flex-col gap-2 rounded-2xl p-2 sm:flex-row sm:items-center">
             <div className="relative flex flex-1 items-center">
               <Search
                 className="pointer-events-none ml-3 h-5 w-5 shrink-0 text-ink-muted"
-                strokeWidth={1.8}
+                strokeWidth={1.85}
               />
               <input
                 ref={inputRef}
@@ -482,18 +486,18 @@ export function HomeWorkspace({
                     inputRef.current?.focus();
                   }}
                   aria-label="Clear search"
-                  className="absolute right-1 flex h-9 w-9 items-center justify-center rounded-lg text-ink-muted transition hover:bg-[var(--bg-subtle)] hover:text-ink"
+                  className="btn-glass absolute right-1 flex h-9 w-9 items-center justify-center rounded-lg text-ink-muted hover:text-ink"
                 >
                   <X className="h-4 w-4" />
                 </button>
               ) : (
-                <kbd className="pointer-events-none absolute right-2 hidden rounded-md border border-hairline bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-ink-muted sm:inline-block">
+                <kbd className="pointer-events-none absolute right-2 hidden rounded-md border border-hairline bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-ink-muted shadow-xs sm:inline-block">
                   /
                 </kbd>
               )}
             </div>
 
-            <div className="flex items-center gap-1.5 border-t border-hairline pt-2 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-2">
+            <div className="flex items-center gap-2 border-t border-hairline pt-2 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-2">
               <label htmlFor="lang-filter" className="sr-only">
                 Language filter
               </label>
@@ -501,7 +505,7 @@ export function HomeWorkspace({
                 id="lang-filter"
                 value={language}
                 onChange={(e) => setLanguage(e.target.value as LanguageFilter)}
-                className="h-11 flex-1 cursor-pointer rounded-xl border border-hairline bg-[var(--bg)] px-3 text-xs font-medium text-ink transition hover:bg-[var(--bg-subtle)] focus:outline-none sm:flex-none"
+                className="btn-glass h-11 flex-1 cursor-pointer rounded-xl px-3 text-xs font-medium text-ink focus:outline-none sm:flex-none"
               >
                 {FILTER_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -514,10 +518,11 @@ export function HomeWorkspace({
                 type="button"
                 onClick={() => void executeLookup(query)}
                 disabled={!query.trim() || searching}
-                className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[var(--ink)] px-5 text-sm font-medium text-[var(--bg)] transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                className="btn-premium group inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl px-5 text-sm font-semibold tracking-wide"
               >
+                <Sparkles className="h-3.5 w-3.5 text-amber-300 transition-transform duration-300 group-hover:scale-125 group-hover:rotate-12 dark:text-amber-600" />
                 <span>Search</span>
-                <ArrowRight className="h-4 w-4" />
+                <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
               </button>
             </div>
           </div>
@@ -642,18 +647,30 @@ export function HomeWorkspace({
       ) : (
         <>
           {/* Quick dictionary navigation cards */}
-          <section className="mx-auto mt-6 grid max-w-2xl grid-cols-3 gap-2.5 sm:gap-3">
+          <section className="mx-auto mt-7 grid max-w-2xl grid-cols-3 gap-2.5 sm:gap-3.5">
             {(["english", "hindi_urdu", "sanskrit"] as const).map((lang) => {
               const meta = LANGUAGE_META[lang];
+              const accentGlow =
+                lang === "english"
+                  ? "rgba(99,102,241,0.12)"
+                  : lang === "hindi_urdu"
+                    ? "rgba(234,88,12,0.12)"
+                    : "rgba(202,138,4,0.14)";
               return (
                 <Link
                   key={lang}
                   href={`/dictionary/${meta.slug}`}
-                  className="surface-card flex flex-col justify-between rounded-2xl p-3.5 transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)]/40 sm:p-4"
+                  style={{
+                    backgroundImage: `radial-gradient(120px circle at 100% 0%, ${accentGlow}, transparent 70%)`,
+                  }}
+                  className="card-interactive group flex flex-col justify-between rounded-2xl p-3.5 sm:p-4"
                 >
-                  <LanguageBadge language={lang} compact />
-                  <div className="mt-3">
-                    <p className="font-editorial text-2xl font-medium text-ink">
+                  <div className="flex items-center justify-between gap-1">
+                    <LanguageBadge language={lang} compact />
+                    <ArrowRight className="hidden h-3.5 w-3.5 text-ink-muted opacity-0 -translate-x-1 transition-all duration-200 group-hover:translate-x-0 group-hover:opacity-100 sm:block" />
+                  </div>
+                  <div className="mt-3.5">
+                    <p className="font-editorial text-2xl font-medium text-ink transition-transform duration-200 group-hover:translate-x-0.5 sm:text-3xl">
                       {counts[lang]}
                     </p>
                     <p className="text-[11px] text-ink-muted">
@@ -682,7 +699,7 @@ export function HomeWorkspace({
             </div>
 
             {recentWords.length > 0 ? (
-              <div className="grid gap-2.5 sm:grid-cols-2">
+              <div className="grid gap-3 sm:grid-cols-2">
                 {recentWords.map((item) => {
                   const isSelected = selectedIds.has(item.id);
                   return (
@@ -698,7 +715,7 @@ export function HomeWorkspace({
                           void openSavedWordInstant(item.id, item);
                         }
                       }}
-                      className="surface-card group flex min-h-[82px] items-start gap-3 rounded-2xl p-4 text-left transition hover:border-[var(--border-strong)] hover:shadow-xs"
+                      className="card-interactive group flex min-h-[86px] items-start gap-3 rounded-2xl p-4 text-left"
                     >
                       <div className="flex min-w-0 flex-1 flex-col justify-between">
                         <div className="flex w-full items-center justify-between gap-2">
@@ -734,7 +751,7 @@ export function HomeWorkspace({
                           lang: starter.language,
                         })
                       }
-                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-hairline bg-[var(--bg)] px-3.5 text-xs font-medium text-ink transition hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
+                      className="chip-interactive inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-3.5 text-xs font-medium text-ink"
                     >
                       <span>{starter.word}</span>
                       <span className="text-[10px] text-ink-muted">

@@ -30,10 +30,14 @@ export function LanguageBadge({
   return (
     <span
       style={BADGE_STYLES[language]}
-      className={`inline-flex items-center rounded-full border font-medium tracking-wide whitespace-nowrap ${
+      className={`jewel-badge inline-flex items-center gap-1.5 rounded-full border font-medium tracking-wide whitespace-nowrap ${
         compact ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-1 text-xs"
       }`}
     >
+      <span
+        aria-hidden="true"
+        className="h-1.5 w-1.5 shrink-0 rounded-full bg-current opacity-85"
+      />
       {compact ? meta.shortLabel : meta.label}
     </span>
   );
@@ -49,8 +53,8 @@ export function LanguageDot({ language }: { language: Language }) {
   return (
     <span
       aria-hidden="true"
-      className="inline-block h-2 w-2 shrink-0 rounded-full"
-      style={{ backgroundColor: colorVar }}
+      className="inline-block h-2 w-2 shrink-0 rounded-full shadow-[0_0_6px_currentColor]"
+      style={{ backgroundColor: colorVar, color: colorVar }}
     />
   );
 }

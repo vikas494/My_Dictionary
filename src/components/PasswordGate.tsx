@@ -50,22 +50,22 @@ export function PasswordGate() {
         type="button"
         onClick={toggleTheme}
         aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-        className="absolute top-4 right-4 flex h-11 w-11 items-center justify-center rounded-full border border-hairline text-ink-secondary transition hover:bg-[var(--bg-subtle)] hover:text-ink"
+        className="btn-glass group absolute top-4 right-4 flex h-11 w-11 items-center justify-center rounded-full text-ink-secondary hover:text-ink"
       >
         {theme === "dark" ? (
-          <Sun className="h-[18px] w-[18px]" />
+          <Sun className="h-[18px] w-[18px] transition-transform duration-300 group-hover:rotate-45" />
         ) : (
-          <Moon className="h-[18px] w-[18px]" />
+          <Moon className="h-[18px] w-[18px] transition-transform duration-300 group-hover:-rotate-12" />
         )}
       </button>
 
       <main className="w-full max-w-sm animate-fade-up">
         <div className="mb-8 text-center">
-          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-hairline bg-[var(--bg-elevated)] shadow-xs">
-            <Lock className="h-5 w-5 text-ink" strokeWidth={1.75} />
+          <div className="btn-glass mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl">
+            <Lock className="h-5 w-5 text-ink" strokeWidth={1.85} />
           </div>
-          <h1 className="font-editorial text-4xl font-medium tracking-tight text-ink">
-            Lexicon<span className="text-amber-600">.</span>
+          <h1 className="font-editorial text-4xl font-medium tracking-tight text-ink sm:text-[44px]">
+            Lexicon<span className="wordmark-dot">.</span>
           </h1>
           <p className="mt-2 text-sm text-ink-secondary">
             Private sanctuary for words
@@ -74,7 +74,7 @@ export function PasswordGate() {
 
         <form
           onSubmit={handleSubmit}
-          className="surface-card rounded-2xl p-6 shadow-sm"
+          className="surface-card rounded-2xl p-6 shadow-lg"
         >
           <label
             htmlFor="master-password"
@@ -122,10 +122,12 @@ export function PasswordGate() {
           <button
             type="submit"
             disabled={submitting || !password.trim()}
-            className="mt-4 flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[var(--ink)] px-4 text-sm font-medium text-[var(--bg)] transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            className="btn-premium group mt-4 flex h-12 w-full items-center justify-center gap-2 rounded-xl px-4 text-sm font-semibold tracking-wide"
           >
             <span>{submitting ? "Unlocking..." : "Unlock Lexicon"}</span>
-            {!submitting ? <ArrowRight className="h-4 w-4" /> : null}
+            {!submitting ? (
+              <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
+            ) : null}
           </button>
         </form>
 

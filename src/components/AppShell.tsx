@@ -85,16 +85,16 @@ export function AppShell({
 
   return (
     <div className="min-h-dvh flex flex-col">
-      {/* Minimal sticky editorial header */}
-      <header className="sticky top-0 z-30 border-b border-hairline bg-[var(--bg)]/90 backdrop-blur-md">
+      {/* Minimal sticky frosted-glass editorial header */}
+      <header className="glass-header sticky top-0 z-30">
         <div className="mx-auto flex h-16 max-w-4xl items-center justify-between px-4 sm:px-6">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2.5">
             <button
               type="button"
               onClick={() => setMenuOpen(true)}
               aria-label="Open navigation menu"
               aria-expanded={menuOpen}
-              className="flex h-11 w-11 items-center justify-center rounded-xl text-ink transition hover:bg-[var(--bg-subtle)]"
+              className="btn-glass flex h-11 w-11 items-center justify-center rounded-xl text-ink"
             >
               <Menu className="h-5 w-5" strokeWidth={1.85} />
             </button>
@@ -104,13 +104,14 @@ export function AppShell({
               className="flex items-center gap-2 rounded-lg px-1.5 py-1 transition hover:opacity-85"
             >
               <span className="font-editorial text-2xl font-medium tracking-tight text-ink">
-                Lexicon<span className="text-amber-600">.</span>
+                Lexicon<span className="wordmark-dot">.</span>
               </span>
             </Link>
           </div>
 
-          <div className="flex items-center gap-2">
-            <span className="hidden rounded-full border border-hairline bg-[var(--bg-subtle)] px-3 py-1 text-xs font-medium text-ink-secondary sm:inline-flex">
+          <div className="flex items-center gap-2.5">
+            <span className="jewel-badge hidden rounded-full border border-hairline bg-[var(--bg-elevated)]/80 px-3 py-1 text-xs font-medium text-ink-secondary sm:inline-flex items-center gap-1.5">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.75)]" />
               {counts.total} {counts.total === 1 ? "word" : "words"} saved
             </span>
 
@@ -120,12 +121,12 @@ export function AppShell({
               aria-label={
                 theme === "dark" ? "Switch to light mode" : "Switch to dark mode"
               }
-              className="flex h-11 w-11 items-center justify-center rounded-xl text-ink-secondary transition hover:bg-[var(--bg-subtle)] hover:text-ink"
+              className="btn-glass group flex h-11 w-11 items-center justify-center rounded-xl text-ink-secondary hover:text-ink"
             >
               {theme === "dark" ? (
-                <Sun className="h-[18px] w-[18px]" />
+                <Sun className="h-[18px] w-[18px] transition-transform duration-300 group-hover:rotate-45" />
               ) : (
-                <Moon className="h-[18px] w-[18px]" />
+                <Moon className="h-[18px] w-[18px] transition-transform duration-300 group-hover:-rotate-12" />
               )}
             </button>
           </div>
@@ -153,7 +154,7 @@ export function AppShell({
         <div className="flex h-16 items-center justify-between border-b border-hairline px-5">
           <div>
             <p className="font-editorial text-xl font-medium text-ink">
-              Lexicon<span className="text-amber-600">.</span>
+              Lexicon<span className="wordmark-dot">.</span>
             </p>
             <p className="text-[11px] text-ink-muted">
               English · Hindi/Urdu · Sanskrit
@@ -163,9 +164,9 @@ export function AppShell({
             type="button"
             onClick={() => setMenuOpen(false)}
             aria-label="Close navigation menu"
-            className="flex h-11 w-11 items-center justify-center rounded-xl text-ink-secondary transition hover:bg-[var(--bg-subtle)] hover:text-ink"
+            className="btn-glass flex h-10 w-10 items-center justify-center rounded-xl text-ink-secondary hover:text-ink"
           >
-            <X className="h-5 w-5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
 

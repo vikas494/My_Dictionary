@@ -307,17 +307,17 @@ export function DictionaryView({
               <a
                 href={`/api/export?language=${language}&format=csv`}
                 download
-                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-hairline bg-[var(--bg-elevated)] px-3.5 text-xs font-medium text-ink transition hover:bg-[var(--bg-subtle)]"
+                className="btn-glass group inline-flex min-h-[42px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium text-ink"
               >
-                <Download className="h-3.5 w-3.5" />
+                <Download className="h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-y-0.5" />
                 Export CSV
               </a>
               <a
                 href={`/api/export?language=${language}&format=json`}
                 download
-                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-hairline bg-[var(--bg-elevated)] px-3.5 text-xs font-medium text-ink-secondary transition hover:bg-[var(--bg-subtle)] hover:text-ink"
+                className="btn-glass group inline-flex min-h-[42px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium text-ink-secondary hover:text-ink"
               >
-                <Download className="h-3.5 w-3.5" />
+                <Download className="h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-y-0.5" />
                 JSON
               </a>
             </div>
@@ -325,7 +325,7 @@ export function DictionaryView({
 
           {/* In-dictionary search & sort controls */}
           <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-            <div className="relative flex-1">
+            <div className="search-shell relative flex-1 rounded-xl">
               <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-ink-muted" />
               <input
                 type="text"
@@ -333,14 +333,14 @@ export function DictionaryView({
                 onChange={(e) => setFilterQuery(e.target.value)}
                 placeholder={`Filter saved ${meta.shortLabel} words, meanings, or synonyms...`}
                 aria-label={`Search within ${meta.label} dictionary`}
-                className="h-12 w-full rounded-xl border border-hairline bg-[var(--bg-elevated)] pr-10 pl-10 text-sm text-ink placeholder:text-ink-muted focus:border-[var(--accent)] focus:ring-3 focus:ring-[var(--ring)] focus:outline-none"
+                className="h-12 w-full bg-transparent pr-10 pl-10 text-sm text-ink placeholder:text-ink-muted focus:outline-none"
               />
               {filterQuery ? (
                 <button
                   type="button"
                   onClick={() => setFilterQuery("")}
                   aria-label="Clear filter"
-                  className="absolute top-1/2 right-1.5 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-ink-muted hover:bg-[var(--bg-subtle)] hover:text-ink"
+                  className="btn-glass absolute top-1/2 right-1.5 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-ink-muted hover:text-ink"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -350,20 +350,20 @@ export function DictionaryView({
             <div
               role="group"
               aria-label="Sort order"
-              className="inline-flex rounded-xl border border-hairline bg-[var(--bg-elevated)] p-1"
+              className="surface-card inline-flex rounded-xl p-1"
             >
               {SORT_OPTIONS.map((opt) => (
                 <button
                   key={opt.value}
                   type="button"
                   onClick={() => setSort(opt.value)}
-                  className={`min-h-[38px] rounded-lg px-3.5 text-xs font-medium transition ${
+                  className={`inline-flex min-h-[38px] items-center justify-center rounded-lg px-3.5 text-xs font-semibold transition-all duration-200 ${
                     sort === opt.value
-                      ? "bg-[var(--ink)] text-[var(--bg)]"
-                      : "text-ink-secondary hover:text-ink"
+                      ? "btn-premium"
+                      : "text-ink-secondary hover:bg-[var(--bg-subtle)] hover:text-ink"
                   }`}
                 >
-                  {opt.label}
+                  <span>{opt.label}</span>
                 </button>
               ))}
             </div>
@@ -404,7 +404,7 @@ export function DictionaryView({
                               setLookupSource("cache");
                             }
                           }}
-                          className="surface-card group flex min-h-[72px] w-full items-center gap-3 rounded-2xl px-4 py-3.5 text-left transition hover:border-[var(--border-strong)] hover:shadow-xs"
+                          className="card-interactive group flex min-h-[74px] w-full items-center gap-3 rounded-2xl px-4 py-3.5 text-left"
                         >
                           <div className="flex min-w-0 flex-1 flex-col items-start gap-1 sm:flex-row sm:items-baseline sm:justify-between sm:gap-4">
                             <div className="flex flex-wrap items-baseline gap-2.5">
@@ -444,10 +444,10 @@ export function DictionaryView({
                   <button
                     type="button"
                     onClick={() => void lookupWord(filterQuery)}
-                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[var(--ink)] px-5 text-sm font-medium text-[var(--bg)] transition hover:opacity-90"
+                    className="btn-premium group inline-flex min-h-[44px] items-center gap-2 rounded-xl px-5 text-sm font-semibold"
                   >
-                    <Sparkles className="h-4 w-4 text-amber-400" />
-                    Look up &ldquo;{filterQuery.trim()}&rdquo; with AI
+                    <Sparkles className="h-4 w-4 text-amber-300 transition-transform duration-300 group-hover:scale-125 dark:text-amber-600" />
+                    <span>Look up &ldquo;{filterQuery.trim()}&rdquo; with AI</span>
                   </button>
                 ) : (
                   meta.sampleWords.map((word) => (
@@ -455,7 +455,7 @@ export function DictionaryView({
                       key={word}
                       type="button"
                       onClick={() => void lookupWord(word)}
-                      className="inline-flex min-h-[40px] items-center rounded-full border border-hairline bg-[var(--bg)] px-4 text-sm text-ink transition hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
+                      className="chip-interactive inline-flex min-h-[40px] items-center rounded-full px-4 text-sm font-medium text-ink"
                     >
                       {word}
                     </button>

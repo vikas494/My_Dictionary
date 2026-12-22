@@ -150,7 +150,7 @@ export function WordCard({
 
           {source ? (
             <span
-              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+              className={`jewel-badge inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
                 source === "cache"
                   ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-300"
                   : "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-300"
@@ -178,10 +178,12 @@ export function WordCard({
               onClick={() => onRefresh(entry)}
               disabled={refreshing}
               title="Regenerate this entry with AI"
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-hairline px-3 text-xs font-medium text-ink-secondary transition hover:bg-[var(--bg-subtle)] hover:text-ink disabled:opacity-50"
+              className="btn-glass group inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-3.5 text-xs font-medium text-ink-secondary hover:text-ink disabled:opacity-50"
             >
               <RefreshCw
-                className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
+                className={`h-3.5 w-3.5 transition-transform duration-500 ${
+                  refreshing ? "animate-spin" : "group-hover:rotate-180"
+                }`}
               />
               <span className="hidden sm:inline">
                 {refreshing ? "Refreshing..." : "Refresh with AI"}
@@ -192,19 +194,19 @@ export function WordCard({
 
           {onDelete ? (
             confirmDelete ? (
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={handleDeleteConfirmed}
                   disabled={deleting}
-                  className="inline-flex min-h-[38px] items-center rounded-full bg-red-600 px-3 text-xs font-medium text-white transition hover:bg-red-700 disabled:opacity-50"
+                  className="btn-danger-shine inline-flex min-h-[38px] items-center rounded-full px-3.5 text-xs font-semibold disabled:opacity-50"
                 >
                   {deleting ? "Removing..." : "Confirm"}
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmDelete(false)}
-                  className="inline-flex min-h-[38px] items-center rounded-full border border-hairline px-2.5 text-xs text-ink-secondary hover:bg-[var(--bg-subtle)]"
+                  className="btn-glass inline-flex min-h-[38px] items-center rounded-full px-3 text-xs font-medium text-ink-secondary hover:text-ink"
                 >
                   Cancel
                 </button>
@@ -215,7 +217,7 @@ export function WordCard({
                 onClick={() => setConfirmDelete(true)}
                 aria-label="Delete saved word"
                 title="Remove from dictionary"
-                className="flex h-[38px] w-[38px] items-center justify-center rounded-full border border-hairline text-ink-muted transition hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:hover:border-red-900/50 dark:hover:bg-red-950/30 dark:hover:text-red-400"
+                className="btn-glass flex h-[38px] w-[38px] items-center justify-center rounded-full text-ink-muted hover:!border-red-300 hover:!bg-red-50 hover:text-red-600 dark:hover:!border-red-900/60 dark:hover:!bg-red-950/35 dark:hover:text-red-400"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
@@ -273,10 +275,10 @@ export function WordCard({
               type="button"
               onClick={handleSpeak}
               aria-label={speaking ? "Stop pronunciation" : "Listen to pronunciation"}
-              className={`ml-auto inline-flex min-h-[40px] items-center gap-2 rounded-full border px-3.5 text-xs font-medium transition sm:ml-1 ${
+              className={`ml-auto inline-flex min-h-[40px] items-center gap-2 rounded-full px-4 text-xs font-semibold transition sm:ml-1 ${
                 speaking
-                  ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                  : "border-hairline bg-[var(--bg)] text-ink hover:bg-[var(--bg-subtle)]"
+                  ? "listen-glow border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "btn-glass text-ink"
               }`}
             >
               {speaking ? (
@@ -383,7 +385,7 @@ export function WordCard({
                     key={word}
                     type="button"
                     onClick={() => onSelectRelated(word)}
-                    className="inline-flex min-h-[38px] items-center rounded-full border border-hairline bg-[var(--bg)] px-3.5 text-sm text-ink transition hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
+                    className="chip-interactive inline-flex min-h-[38px] items-center rounded-full px-3.5 text-sm font-medium text-ink"
                   >
                     {word}
                   </button>
@@ -403,7 +405,7 @@ export function WordCard({
                     key={word}
                     type="button"
                     onClick={() => onSelectRelated(word)}
-                    className="inline-flex min-h-[38px] items-center rounded-full border border-hairline bg-[var(--bg)] px-3.5 text-sm text-ink-secondary transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] hover:text-ink"
+                    className="chip-interactive inline-flex min-h-[38px] items-center rounded-full px-3.5 text-sm text-ink-secondary"
                   >
                     {word}
                   </button>
