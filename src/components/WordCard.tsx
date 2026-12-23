@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   Check,
   Clock,
+  MessageSquareQuote,
   RefreshCw,
   Sparkles,
   Trash2,
@@ -130,8 +131,20 @@ export function WordCard({
     }
   }
 
+  const cornerGlow =
+    entry.language === "english"
+      ? "rgba(99,102,241,0.09)"
+      : entry.language === "hindi_urdu"
+        ? "rgba(234,88,12,0.09)"
+        : "rgba(202,138,4,0.11)";
+
   return (
-    <article className="surface-card rounded-2xl p-5 shadow-xs sm:p-8 animate-fade-up">
+    <article
+      style={{
+        backgroundImage: `radial-gradient(360px circle at 100% 0%, ${cornerGlow}, transparent 65%)`,
+      }}
+      className="surface-card rounded-3xl p-5 shadow-md sm:p-8 animate-fade-up"
+    >
       {onBack ? (
         <button
           type="button"
@@ -298,19 +311,20 @@ export function WordCard({
 
       <hr className="my-6 border-hairline" />
 
-      {/* Subtle Context Quote Block — rendered ONLY when context_sentence is non-null */}
+      {/* Subtle "Searched in Context" Quote Callout — rendered ONLY when context_sentence is non-null */}
       {entry.context_sentence ? (
         <section
           aria-labelledby={`context-quote-${entry.id}`}
-          className="mb-6 rounded-xl border border-indigo-200/70 bg-indigo-50/60 px-4 py-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/25"
+          className="mb-6 rounded-2xl border border-indigo-200/75 border-l-4 border-l-indigo-500 bg-indigo-50/65 px-4 py-3.5 dark:border-indigo-900/50 dark:border-l-indigo-400 dark:bg-indigo-950/30"
         >
           <h3
             id={`context-quote-${entry.id}`}
-            className="text-[11px] font-semibold tracking-wider text-indigo-700 uppercase dark:text-indigo-300"
+            className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-indigo-700 uppercase dark:text-indigo-300"
           >
-            Context
+            <MessageSquareQuote className="h-3.5 w-3.5" />
+            Searched in Context
           </h3>
-          <blockquote className="mt-1.5 font-editorial text-[16px] leading-relaxed italic text-ink">
+          <blockquote className="mt-1.5 font-editorial text-[17px] leading-relaxed italic text-ink">
             &ldquo;{entry.context_sentence}&rdquo;
           </blockquote>
         </section>

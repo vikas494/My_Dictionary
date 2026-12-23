@@ -11,9 +11,10 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { AppShell, type LanguageCounts } from "@/components/AppShell";
+import { AppShell } from "@/components/AppShell";
 import { BottomTabBar, type HomeTab } from "@/components/BottomTabBar";
 import { LanguageBadge } from "@/components/LanguageBadge";
+import { useLexiconCache } from "@/components/LexiconCacheProvider";
 import { SelectableWordItem } from "@/components/SelectableWordItem";
 import { SelectionToolbar } from "@/components/SelectionToolbar";
 import { WordCard } from "@/components/WordCard";
@@ -46,25 +47,41 @@ const QUICK_STARTERS = [
   { word: "titiksha", language: "sanskrit" as const },
 ];
 
-function isInteractiveSwipeOrigin(target: EventTarget | null): boolean {
+// Only block swipes starting on buttons/links/selects — inputs & textareas DO allow horizontal swipe!
+function isHardBlockedSwipeOrigin(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
-  return Boolean(
-    target.closest("input, textarea, select, button, a, [contenteditable='true']")
-  );
+  return Boolean(target.closest("button, a, select, [data-no-swipe]"));
 }
 
-export function HomeWorkspace({
-  initialRecentWords,
-  initialCounts,
-  dbWarning,
-}: {
-  initialRecentWords: WordEntry[];
-  initialCounts: LanguageCounts;
-  dbWarning?: string | null;
-}) {
-  const [recentWords, setRecentWords] =
-    useState<WordEntry[]>(initialRecentWords);
-  const [counts, setCounts] = useState<LanguageCounts>(initialCounts);
+function hasActiveTextSelection(target: EventTarget | null): boolean {
+  if (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement
+  ) {
+    return (
+      document.activeElement === target &&
+      target.value.length > 0 &&
+      target.selectionStart !== null &&
+      target.selectionEnd !== null &&
+      target.selectionStart !== target.selectionEnd
+    );
+  }
+  return false;
+}
+
+export function HomeWorkspace() {
+  const {
+    counts,
+    recentWords: cachedRecent,
+    recentLoading,
+    dbWarning,
+    refreshRecent,
+    upsertWord,
+    removeWords,
+    startBackgroundPrefetch,
+  } = useLexiconCache();
+
+  const recentWords = useMemo(() => cachedRecent ?? [], [cachedRecent]);
 
   // Two homepage tabs: "word" & "context"
   const [activeTab, setActiveTab] = useState<HomeTab>("word");
@@ -99,13 +116,14 @@ export function HomeWorkspace({
   const [selectionMode, setSelectionMode] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
 
-  // Smooth horizontal swipe drag state
+  // Smooth horizontal swipe drag state (unified touch + mouse!)
   const [dragOffsetPx, setDragOffsetPx] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const swipeContainerRef = useRef<HTMLDivElement>(null);
   const swipeStateRef = useRef<{
     active: boolean;
-    pointerId: number | null;
+    source: "touch" | "mouse" | null;
+    target: EventTarget | null;
     startX: number;
     startY: number;
     startTime: number;
@@ -113,7 +131,8 @@ export function HomeWorkspace({
     lastDx: number;
   }>({
     active: false,
-    pointerId: null,
+    source: null,
+    target: null,
     startX: 0,
     startY: 0,
     startTime: 0,
@@ -127,6 +146,12 @@ export function HomeWorkspace({
   const contextSearchBoxRef = useRef<HTMLDivElement>(null);
   const suggestAbortRef = useRef<AbortController | null>(null);
   const spellAbortRef = useRef<AbortController | null>(null);
+
+  // Hydrate immediately from RAM cache + kick off quiet idle prefetch for all 3 dictionaries
+  useEffect(() => {
+    void refreshRecent();
+    startBackgroundPrefetch();
+  }, [refreshRecent, startBackgroundPrefetch]);
 
   const activeWordInput = activeTab === "word" ? query : contextWord;
   const normalizedActiveInput = activeWordInput
@@ -322,7 +347,7 @@ export function HomeWorkspace({
           setSpellingSuggestions(data.spellingSuggestions ?? []);
         } catch (err) {
           if ((err as Error).name !== "AbortError") {
-            // Keep existing instant suggestions cleanly.
+            // Keep instant suggestions cleanly.
           }
         } finally {
           setSpellingLoading(false);
@@ -340,21 +365,6 @@ export function HomeWorkspace({
       spellAbortRef.current?.abort();
     };
   }, [activeWordInput, language]);
-
-  const refreshCountsAndRecent = useCallback(async () => {
-    try {
-      const res = await fetch("/api/words?language=all&sort=recent&limit=12");
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        words?: WordEntry[];
-        counts?: LanguageCounts;
-      };
-      if (data.words) setRecentWords(data.words);
-      if (data.counts) setCounts(data.counts);
-    } catch {
-      // Non-blocking background sync
-    }
-  }, []);
 
   const executeLookup = useCallback(
     async (
@@ -415,13 +425,7 @@ export function HomeWorkspace({
 
         setSelectedWord(data.word);
         setLookupSource(data.source);
-
-        setRecentWords((prev) => {
-          const rest = prev.filter((item) => item.id !== data.word!.id);
-          return [data.word!, ...rest].slice(0, 12);
-        });
-
-        void refreshCountsAndRecent();
+        upsertWord(data.word);
       } catch {
         setError("Network error while looking up word. Please try again.");
       } finally {
@@ -430,7 +434,7 @@ export function HomeWorkspace({
         setSearchingTerm("");
       }
     },
-    [language, refreshCountsAndRecent]
+    [language, upsertWord]
   );
 
   const executeContextSubmit = useCallback(() => {
@@ -463,7 +467,7 @@ export function HomeWorkspace({
         } else {
           setQuery(fallbackEntry.word);
         }
-        // Touch search metrics silently in background (0 AI calls)
+        // Silently update recency/counts in background (0 AI calls)
         void fetch("/api/search", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -475,7 +479,12 @@ export function HomeWorkspace({
               ? { contextSentence: fallbackEntry.context_sentence }
               : {}),
           }),
-        }).then(() => refreshCountsAndRecent());
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data: { word?: WordEntry } | null) => {
+            if (data?.word) upsertWord(data.word);
+          })
+          .catch(() => {});
         return;
       }
 
@@ -498,32 +507,20 @@ export function HomeWorkspace({
         } else {
           setQuery(data.word.word);
         }
-        void fetch("/api/search", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            word: data.word.word,
-            language: data.word.language,
-            mode: data.word.context_sentence ? "context" : "word",
-            ...(data.word.context_sentence
-              ? { contextSentence: data.word.context_sentence }
-              : {}),
-          }),
-        }).then(() => refreshCountsAndRecent());
+        upsertWord(data.word);
       } catch {
         setError("Unable to open saved word right now.");
       } finally {
         setSearching(false);
       }
     },
-    [refreshCountsAndRecent]
+    [upsertWord]
   );
 
   const handleSelectDropdownOption = useCallback(
     (option: DropdownOption) => {
       if (option.kind === "saved" && option.suggestion) {
         if (activeTab === "context" && contextSentence.trim()) {
-          // Fill clicked word into Context tab and run context search.
           void executeLookup(option.suggestion.word, {
             contextSentence: contextSentence.trim(),
           });
@@ -568,10 +565,9 @@ export function HomeWorkspace({
       }
       setSelectedWord(null);
       setLookupSource(undefined);
-      setRecentWords((prev) => prev.filter((item) => item.id !== entry.id));
-      void refreshCountsAndRecent();
+      removeWords([entry.id]);
     },
-    [refreshCountsAndRecent]
+    [removeWords]
   );
 
   const handleBulkDelete = useCallback(async () => {
@@ -590,16 +586,14 @@ export function HomeWorkspace({
         setError(data.error ?? "Failed to delete selected words.");
         return;
       }
-      const deletedSet = new Set(ids);
-      setRecentWords((prev) => prev.filter((item) => !deletedSet.has(item.id)));
+      removeWords(ids);
       exitSelection();
-      void refreshCountsAndRecent();
     } catch {
       setError("Network error while deleting selected words.");
     } finally {
       setBulkDeleting(false);
     }
-  }, [bulkDeleting, exitSelection, refreshCountsAndRecent, selectedIds]);
+  }, [bulkDeleting, exitSelection, removeWords, selectedIds]);
 
   function handleInputKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
     if (!dropdownOpen && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
@@ -637,92 +631,134 @@ export function HomeWorkspace({
     }
   }
 
-  // Smooth horizontal swipe gesture handlers (mobile touch + desktop pointer drag)
-  function handleSwipePointerDown(e: React.PointerEvent<HTMLDivElement>) {
-    if (selectedWord || searching || selectionMode) return;
-    if (e.pointerType === "mouse" && e.button !== 0) return;
-    if (isInteractiveSwipeOrigin(e.target)) return;
+  // Smart horizontal swipe engine — works even when starting directly on <input> or <textarea>!
+  const beginSwipe = useCallback(
+    (
+      source: "touch" | "mouse",
+      x: number,
+      y: number,
+      target: EventTarget | null
+    ) => {
+      if (selectedWord || searching || selectionMode) return;
+      if (isHardBlockedSwipeOrigin(target)) return;
 
-    swipeStateRef.current = {
-      active: true,
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      startTime: Date.now(),
-      axis: "none",
-      lastDx: 0,
-    };
-  }
+      swipeStateRef.current = {
+        active: true,
+        source,
+        target,
+        startX: x,
+        startY: y,
+        startTime: Date.now(),
+        axis: "none",
+        lastDx: 0,
+      };
+    },
+    [searching, selectedWord, selectionMode]
+  );
 
-  function handleSwipePointerMove(e: React.PointerEvent<HTMLDivElement>) {
-    const state = swipeStateRef.current;
-    if (!state.active || state.pointerId !== e.pointerId) return;
+  const moveSwipe = useCallback(
+    (source: "touch" | "mouse", x: number, y: number) => {
+      const state = swipeStateRef.current;
+      if (!state.active || state.source !== source) return;
 
-    const dx = e.clientX - state.startX;
-    const dy = e.clientY - state.startY;
+      const dx = x - state.startX;
+      const dy = y - state.startY;
 
-    if (state.axis === "none") {
-      if (Math.hypot(dx, dy) < 10) return;
-      if (Math.abs(dy) >= Math.abs(dx)) {
-        // Vertical scroll wins — release swipe tracking cleanly.
-        state.axis = "vertical";
-        state.active = false;
-        setIsDragging(false);
-        setDragOffsetPx(0);
-        return;
+      if (state.axis === "none") {
+        if (Math.hypot(dx, dy) < 10) return;
+
+        // Vertical scroll always wins
+        if (Math.abs(dy) >= Math.abs(dx)) {
+          state.axis = "vertical";
+          state.active = false;
+          setIsDragging(false);
+          setDragOffsetPx(0);
+          return;
+        }
+
+        // Require clear horizontal dominance (especially when starting on input/textarea)
+        const startedOnField =
+          state.target instanceof HTMLInputElement ||
+          state.target instanceof HTMLTextAreaElement;
+
+        if (startedOnField) {
+          // If user is actively selecting text inside a filled field, yield cleanly.
+          if (hasActiveTextSelection(state.target)) {
+            state.axis = "vertical";
+            state.active = false;
+            return;
+          }
+          if (!(Math.abs(dx) > Math.abs(dy) * 1.4 && Math.abs(dx) > 18)) {
+            return;
+          }
+          // Blur the input cleanly so mobile keyboard/caret doesn't fight the tab slide!
+          if (
+            document.activeElement instanceof HTMLInputElement ||
+            document.activeElement instanceof HTMLTextAreaElement
+          ) {
+            document.activeElement.blur();
+          }
+        }
+
+        state.axis = "horizontal";
+        setIsDragging(true);
+        setDropdownOpen(false);
       }
-      state.axis = "horizontal";
-      setIsDragging(true);
-      setDropdownOpen(false);
-    }
 
-    if (state.axis === "horizontal") {
-      state.lastDx = dx;
-      // Add soft rubber-band resistance at the outer edges.
-      const isPushingPastEdge =
-        (activeTab === "word" && dx > 0) ||
-        (activeTab === "context" && dx < 0);
-      setDragOffsetPx(isPushingPastEdge ? dx * 0.25 : dx);
-    }
-  }
+      if (state.axis === "horizontal") {
+        state.lastDx = dx;
+        // Soft rubber-band resistance at the outer edges
+        const isPushingPastEdge =
+          (activeTab === "word" && dx > 0) ||
+          (activeTab === "context" && dx < 0);
+        setDragOffsetPx(isPushingPastEdge ? dx * 0.22 : dx);
+      }
+    },
+    [activeTab]
+  );
 
-  function finishSwipe() {
-    const state = swipeStateRef.current;
-    if (!state.active) return;
+  const endSwipe = useCallback(
+    (source: "touch" | "mouse") => {
+      const state = swipeStateRef.current;
+      if (!state.active || state.source !== source) return;
 
-    const dx = state.lastDx;
-    const elapsed = Math.max(1, Date.now() - state.startTime);
-    const velocity = Math.abs(dx) / elapsed;
-    const width = swipeContainerRef.current?.offsetWidth || 360;
-    const threshold = width * 0.18;
+      const dx = state.lastDx;
+      const elapsed = Math.max(1, Date.now() - state.startTime);
+      const velocity = Math.abs(dx) / elapsed;
+      const width = swipeContainerRef.current?.offsetWidth || 360;
+      const threshold = width * 0.18;
 
-    state.active = false;
-    state.pointerId = null;
+      state.active = false;
+      state.source = null;
+      state.target = null;
 
-    if (state.axis === "horizontal") {
-      const shouldSwitch = Math.abs(dx) > threshold || (velocity > 0.35 && Math.abs(dx) > 36);
-      if (shouldSwitch) {
-        if (dx < 0 && activeTab === "word") {
-          setActiveTab("context");
-          setError(null);
-        } else if (dx > 0 && activeTab === "context") {
-          setActiveTab("word");
-          setError(null);
+      if (state.axis === "horizontal") {
+        const shouldSwitch =
+          Math.abs(dx) > threshold || (velocity > 0.35 && Math.abs(dx) > 36);
+        if (shouldSwitch) {
+          if (dx < 0 && activeTab === "word") {
+            setActiveTab("context");
+            setError(null);
+          } else if (dx > 0 && activeTab === "context") {
+            setActiveTab("word");
+            setError(null);
+          }
         }
       }
-    }
 
-    state.axis = "none";
-    state.lastDx = 0;
-    setIsDragging(false);
-    setDragOffsetPx(0);
-  }
+      state.axis = "none";
+      state.lastDx = 0;
+      setIsDragging(false);
+      setDragOffsetPx(0);
+    },
+    [activeTab]
+  );
 
   const baseTranslatePercent = activeTab === "word" ? 0 : -50;
 
   return (
     <AppShell counts={counts}>
-      <div className="pb-24 sm:pb-20">
+      <div className="pb-24 sm:pb-22">
         {dbWarning ? (
           <div
             role="alert"
@@ -760,14 +796,40 @@ export function HomeWorkspace({
             onDelete={handleDeleteWord}
           />
         ) : (
-          /* Smooth Left/Right Swipeable Tab Viewport */
+          /* Smooth Left/Right Swipeable Tab Viewport (works even starting on inputs/textareas!) */
           <div
             ref={swipeContainerRef}
-            onPointerDown={handleSwipePointerDown}
-            onPointerMove={handleSwipePointerMove}
-            onPointerUp={finishSwipe}
-            onPointerCancel={finishSwipe}
-            className="overflow-x-clip touch-pan-y select-none sm:select-auto"
+            onTouchStart={(e) => {
+              const touch = e.touches[0];
+              if (touch) {
+                beginSwipe("touch", touch.clientX, touch.clientY, e.target);
+              }
+            }}
+            onTouchMove={(e) => {
+              const touch = e.touches[0];
+              if (touch) {
+                moveSwipe("touch", touch.clientX, touch.clientY);
+              }
+            }}
+            onTouchEnd={() => endSwipe("touch")}
+            onTouchCancel={() => endSwipe("touch")}
+            onPointerDown={(e) => {
+              if (e.pointerType !== "mouse" || e.button !== 0) return;
+              beginSwipe("mouse", e.clientX, e.clientY, e.target);
+            }}
+            onPointerMove={(e) => {
+              if (e.pointerType !== "mouse") return;
+              moveSwipe("mouse", e.clientX, e.clientY);
+            }}
+            onPointerUp={(e) => {
+              if (e.pointerType !== "mouse") return;
+              endSwipe("mouse");
+            }}
+            onPointerCancel={(e) => {
+              if (e.pointerType !== "mouse") return;
+              endSwipe("mouse");
+            }}
+            className="overflow-x-clip touch-pan-y"
           >
             <div
               className="flex w-[200%] will-change-transform"
@@ -795,12 +857,12 @@ export function HomeWorkspace({
                     </p>
                   </div>
 
-                  {/* Standard Word Search Bar */}
+                  {/* Upgraded Word Search Bar + Sleek Pill Language Selector */}
                   <div
                     ref={wordSearchBoxRef}
                     className="relative mx-auto max-w-2xl"
                   >
-                    <div className="search-shell flex flex-col gap-2 rounded-2xl p-2 sm:flex-row sm:items-center">
+                    <div className="search-shell flex flex-col gap-2 rounded-3xl p-2 sm:flex-row sm:items-center sm:p-2.5">
                       <div className="relative flex flex-1 items-center">
                         <Search
                           className="pointer-events-none ml-3 h-5 w-5 shrink-0 text-ink-muted"
@@ -829,7 +891,7 @@ export function HomeWorkspace({
                           }}
                           onKeyDown={handleInputKeyDown}
                           placeholder="Type ephemeral, sukoon, dharma..."
-                          className="h-12 w-full bg-transparent pr-10 pl-3 text-[16px] text-ink placeholder:text-ink-muted focus:outline-none select-text"
+                          className="h-12 w-full bg-transparent pr-10 pl-3 text-[16px] text-ink placeholder:text-ink-muted/85 focus:outline-none"
                         />
                         {query ? (
                           <button
@@ -843,47 +905,54 @@ export function HomeWorkspace({
                               inputRef.current?.focus();
                             }}
                             aria-label="Clear search"
-                            className="btn-glass absolute right-1 flex h-9 w-9 items-center justify-center rounded-lg text-ink-muted hover:text-ink"
+                            className="btn-glass absolute right-1 flex h-9 w-9 items-center justify-center rounded-xl text-ink-muted hover:text-ink"
                           >
                             <X className="h-4 w-4" />
                           </button>
                         ) : (
-                          <kbd className="pointer-events-none absolute right-2 hidden rounded-md border border-hairline bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-ink-muted shadow-xs sm:inline-block">
+                          <kbd className="pointer-events-none absolute right-2 hidden rounded-lg border border-hairline bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-ink-muted shadow-xs sm:inline-block">
                             /
                           </kbd>
                         )}
                       </div>
 
-                      <div className="flex items-center gap-2 border-t border-hairline pt-2 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-2">
-                        <label htmlFor="lang-filter" className="sr-only">
-                          Language filter
-                        </label>
-                        <select
-                          id="lang-filter"
-                          value={language}
-                          onChange={(e) =>
-                            setLanguage(e.target.value as LanguageFilter)
-                          }
-                          className="btn-glass h-11 flex-1 cursor-pointer rounded-xl px-3 text-xs font-medium text-ink focus:outline-none sm:flex-none"
-                        >
-                          {FILTER_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-
+                      <div className="flex items-center justify-end border-t border-hairline pt-2 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-2">
                         <button
                           type="button"
                           onClick={() => void executeLookup(query)}
                           disabled={!query.trim() || searching}
-                          className="btn-premium group inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl px-5 text-sm font-semibold tracking-wide"
+                          className="btn-premium group inline-flex h-11 w-full shrink-0 items-center justify-center gap-2 rounded-2xl px-5 text-sm font-semibold tracking-wide sm:w-auto"
                         >
                           <Sparkles className="h-3.5 w-3.5 text-amber-300 transition-transform duration-300 group-hover:scale-125 group-hover:rotate-12 dark:text-amber-600" />
                           <span>Search</span>
                           <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
                         </button>
                       </div>
+                    </div>
+
+                    {/* Sleek Segmented Pill Language Selector */}
+                    <div
+                      role="group"
+                      aria-label="Language filter"
+                      className="mt-3 flex flex-wrap items-center justify-center gap-1.5"
+                    >
+                      {FILTER_OPTIONS.map((opt) => {
+                        const active = language === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => setLanguage(opt.value)}
+                            className={`min-h-[34px] rounded-full border px-3.5 text-xs font-medium transition-all duration-200 active:scale-[0.95] ${
+                              active
+                                ? "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] shadow-xs"
+                                : "border-hairline bg-[var(--bg-elevated)]/75 text-ink-secondary hover:border-[var(--border-strong)] hover:text-ink"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
                     </div>
 
                     {activeTab === "word" &&
@@ -936,7 +1005,7 @@ export function HomeWorkspace({
                     ref={contextSearchBoxRef}
                     className="relative mx-auto max-w-2xl"
                   >
-                    <div className="search-shell space-y-3 rounded-2xl p-4 sm:p-5">
+                    <div className="search-shell space-y-3.5 rounded-3xl p-4 sm:p-5">
                       <div>
                         <label
                           htmlFor="context-sentence-input"
@@ -952,8 +1021,8 @@ export function HomeWorkspace({
                             setContextSentence(e.target.value);
                             setError(null);
                           }}
-                          placeholder='e.g., mar mar ke bukani banadunga'
-                          className="w-full resize-none rounded-xl border border-hairline bg-[var(--bg)] px-3.5 py-2.5 text-[15px] leading-relaxed text-ink placeholder:text-ink-muted focus:border-[var(--accent)] focus:ring-3 focus:ring-[var(--ring)] focus:outline-none select-text"
+                          placeholder="e.g., mar mar ke bukani banadunga"
+                          className="w-full resize-none rounded-2xl border border-hairline bg-[var(--bg)] px-4 py-3 text-[15px] leading-relaxed text-ink placeholder:text-ink-muted/85 shadow-[inset_0_1px_2px_rgba(0,0,0,0.03)] focus:border-[var(--accent)] focus:ring-3 focus:ring-[var(--ring)] focus:outline-none"
                         />
                       </div>
 
@@ -964,7 +1033,7 @@ export function HomeWorkspace({
                         >
                           Word
                         </label>
-                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
                           <div className="relative flex-1">
                             <input
                               ref={contextWordInputRef}
@@ -989,7 +1058,7 @@ export function HomeWorkspace({
                               }}
                               onKeyDown={handleInputKeyDown}
                               placeholder="e.g., bukani"
-                              className="h-12 w-full rounded-xl border border-hairline bg-[var(--bg)] pr-10 pl-3.5 text-[16px] text-ink placeholder:text-ink-muted focus:border-[var(--accent)] focus:ring-3 focus:ring-[var(--ring)] focus:outline-none select-text"
+                              className="h-12 w-full rounded-2xl border border-hairline bg-[var(--bg)] pr-10 pl-4 text-[16px] text-ink placeholder:text-ink-muted/85 shadow-[inset_0_1px_2px_rgba(0,0,0,0.03)] focus:border-[var(--accent)] focus:ring-3 focus:ring-[var(--ring)] focus:outline-none"
                             />
                             {contextWord ? (
                               <button
@@ -1002,52 +1071,54 @@ export function HomeWorkspace({
                                   contextWordInputRef.current?.focus();
                                 }}
                                 aria-label="Clear context word"
-                                className="btn-glass absolute top-1/2 right-1.5 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-ink-muted hover:text-ink"
+                                className="btn-glass absolute top-1/2 right-1.5 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-xl text-ink-muted hover:text-ink"
                               >
                                 <X className="h-3.5 w-3.5" />
                               </button>
                             ) : null}
                           </div>
 
-                          <div className="flex items-center gap-2">
-                            <label
-                              htmlFor="context-lang-filter"
-                              className="sr-only"
-                            >
-                              Language filter
-                            </label>
-                            <select
-                              id="context-lang-filter"
-                              value={language}
-                              onChange={(e) =>
-                                setLanguage(e.target.value as LanguageFilter)
-                              }
-                              className="btn-glass h-12 flex-1 cursor-pointer rounded-xl px-3 text-xs font-medium text-ink focus:outline-none sm:flex-none"
-                            >
-                              {FILTER_OPTIONS.map((opt) => (
-                                <option key={opt.value} value={opt.value}>
-                                  {opt.label}
-                                </option>
-                              ))}
-                            </select>
-
-                            <button
-                              type="button"
-                              onClick={executeContextSubmit}
-                              disabled={
-                                !contextSentence.trim() ||
-                                !contextWord.trim() ||
-                                searching
-                              }
-                              className="btn-premium group inline-flex h-12 shrink-0 items-center justify-center gap-2 rounded-xl px-5 text-sm font-semibold tracking-wide"
-                            >
-                              <Sparkles className="h-3.5 w-3.5 text-amber-300 transition-transform duration-300 group-hover:scale-125 group-hover:rotate-12 dark:text-amber-600" />
-                              <span>Search</span>
-                              <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
-                            </button>
-                          </div>
+                          <button
+                            type="button"
+                            onClick={executeContextSubmit}
+                            disabled={
+                              !contextSentence.trim() ||
+                              !contextWord.trim() ||
+                              searching
+                            }
+                            className="btn-premium group inline-flex h-12 w-full shrink-0 items-center justify-center gap-2 rounded-2xl px-5 text-sm font-semibold tracking-wide sm:w-auto"
+                          >
+                            <Sparkles className="h-3.5 w-3.5 text-amber-300 transition-transform duration-300 group-hover:scale-125 group-hover:rotate-12 dark:text-amber-600" />
+                            <span>Search</span>
+                            <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
+                          </button>
                         </div>
                       </div>
+                    </div>
+
+                    {/* Sleek Segmented Pill Language Selector */}
+                    <div
+                      role="group"
+                      aria-label="Context language filter"
+                      className="mt-3 flex flex-wrap items-center justify-center gap-1.5"
+                    >
+                      {FILTER_OPTIONS.map((opt) => {
+                        const active = language === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => setLanguage(opt.value)}
+                            className={`min-h-[34px] rounded-full border px-3.5 text-xs font-medium transition-all duration-200 active:scale-[0.95] ${
+                              active
+                                ? "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] shadow-xs"
+                                : "border-hairline bg-[var(--bg-elevated)]/75 text-ink-secondary hover:border-[var(--border-strong)] hover:text-ink"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
                     </div>
 
                     {activeTab === "context" &&
@@ -1079,7 +1150,7 @@ export function HomeWorkspace({
               </div>
             </div>
 
-            {/* Quick dictionary navigation cards (preserved on homepage) */}
+            {/* Quick dictionary navigation cards (prefetched & instant!) */}
             <section className="mx-auto mt-7 grid max-w-2xl grid-cols-3 gap-2.5 sm:gap-3.5">
               {(["english", "hindi_urdu", "sanskrit"] as const).map((lang) => {
                 const meta = LANGUAGE_META[lang];
@@ -1093,6 +1164,7 @@ export function HomeWorkspace({
                   <Link
                     key={lang}
                     href={`/dictionary/${meta.slug}`}
+                    prefetch={true}
                     style={{
                       backgroundImage: `radial-gradient(120px circle at 100% 0%, ${accentGlow}, transparent 70%)`,
                     }}
@@ -1133,7 +1205,12 @@ export function HomeWorkspace({
                 ) : null}
               </div>
 
-              {recentWords.length > 0 ? (
+              {cachedRecent === null && recentLoading ? (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="skeleton-line h-[86px] rounded-2xl" />
+                  <div className="skeleton-line h-[86px] rounded-2xl" />
+                </div>
+              ) : recentWords.length > 0 ? (
                 <div className="grid gap-3 sm:grid-cols-2">
                   {recentWords.map((item) => {
                     const isSelected = selectedIds.has(item.id);

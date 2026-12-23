@@ -6,6 +6,7 @@ import { GET as sessionGet } from "@/app/api/auth/session/route";
 import { POST as searchPost } from "@/app/api/search/route";
 import { GET as suggestGet } from "@/app/api/suggest/route";
 import { GET as wordsGet } from "@/app/api/words/route";
+import { GET as countsGet } from "@/app/api/words/counts/route";
 import {
   DELETE as wordDelete,
   GET as wordGet,
@@ -45,6 +46,11 @@ describe("API route auth guards & login flow", () => {
       new NextRequest("http://localhost:3000/api/words?language=all")
     );
     expect(wordsRes.status).toBe(401);
+
+    const countsRes = await countsGet(
+      new NextRequest("http://localhost:3000/api/words/counts")
+    );
+    expect(countsRes.status).toBe(401);
 
     const wordGetRes = await wordGet(
       new NextRequest(`http://localhost:3000/api/words/${TEST_UUID}`),

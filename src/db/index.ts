@@ -4,11 +4,13 @@ import * as schema from "./schema";
 
 type DatabaseInstance = NeonHttpDatabase<typeof schema>;
 
-let cachedDb: DatabaseInstance | null = null;
+const globalForDb = globalThis as unknown as {
+  __lexiconDb?: DatabaseInstance;
+};
 
 export function getDb(): DatabaseInstance {
-  if (cachedDb) {
-    return cachedDb;
+  if (globalForDb.__lexiconDb) {
+    return globalForDb.__lexiconDb;
   }
 
   const databaseUrl = process.env.DATABASE_URL;
@@ -19,6 +21,7 @@ export function getDb(): DatabaseInstance {
   }
 
   const client = neon(databaseUrl);
-  cachedDb = drizzle(client, { schema });
-  return cachedDb;
+  const instance = drizzle(client, { schema });
+  globalForDb.__lexiconDb = instance;
+  return instance;
 }

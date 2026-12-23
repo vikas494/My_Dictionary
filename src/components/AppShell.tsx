@@ -4,16 +4,19 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  BookOpen,
+  BookA,
+  ChevronRight,
+  Download,
+  Feather,
   Home,
   LogOut,
   Menu,
   Moon,
+  ScrollText,
   Sun,
   X,
 } from "lucide-react";
 import { useTheme } from "@/components/ThemeProvider";
-import { LanguageDot } from "@/components/LanguageBadge";
 import type { Language } from "@/lib/types";
 
 export interface LanguageCounts {
@@ -25,18 +28,52 @@ export interface LanguageCounts {
 
 const NAV_DICTIONARIES: {
   id: Language;
-  number: string;
   label: string;
+  subtitle: string;
   href: string;
+  icon: typeof BookA;
+  iconBg: string;
+  iconColor: string;
+  activeBg: string;
+  activeBorder: string;
+  accentBar: string;
 }[] = [
-  { id: "english", number: "1.", label: "English Dictionary", href: "/dictionary/english" },
+  {
+    id: "english",
+    label: "English",
+    subtitle: "Definitions & idioms",
+    href: "/dictionary/english",
+    icon: BookA,
+    iconBg: "var(--lang-en-bg)",
+    iconColor: "var(--lang-en-text)",
+    activeBg: "var(--lang-en-bg)",
+    activeBorder: "var(--lang-en-border)",
+    accentBar: "var(--lang-en-text)",
+  },
   {
     id: "hindi_urdu",
-    number: "2.",
-    label: "Hindi/Urdu Dictionary",
+    label: "Hindi / Urdu",
+    subtitle: "Romanized & shayari",
     href: "/dictionary/hindi-urdu",
+    icon: Feather,
+    iconBg: "var(--lang-hu-bg)",
+    iconColor: "var(--lang-hu-text)",
+    activeBg: "var(--lang-hu-bg)",
+    activeBorder: "var(--lang-hu-border)",
+    accentBar: "var(--lang-hu-text)",
   },
-  { id: "sanskrit", number: "3.", label: "Sanskrit Dictionary", href: "/dictionary/sanskrit" },
+  {
+    id: "sanskrit",
+    label: "Sanskrit",
+    subtitle: "Classical & philosophy",
+    href: "/dictionary/sanskrit",
+    icon: ScrollText,
+    iconBg: "var(--lang-sa-bg)",
+    iconColor: "var(--lang-sa-text)",
+    activeBg: "var(--lang-sa-bg)",
+    activeBorder: "var(--lang-sa-border)",
+    accentBar: "var(--lang-sa-text)",
+  },
 ];
 
 export function AppShell({
@@ -83,9 +120,11 @@ export function AppShell({
     }
   }
 
+  const isHomeActive = pathname === "/";
+
   return (
     <div className="min-h-dvh flex flex-col">
-      {/* Minimal sticky frosted-glass editorial header */}
+      {/* Sticky frosted-glass editorial header */}
       <header className="glass-header sticky top-0 z-30">
         <div className="mx-auto flex h-16 max-w-4xl items-center justify-between px-4 sm:px-6">
           <div className="flex items-center gap-2.5">
@@ -101,6 +140,7 @@ export function AppShell({
 
             <Link
               href="/"
+              prefetch={true}
               className="flex items-center gap-2 rounded-lg px-1.5 py-1 transition hover:opacity-85"
             >
               <span className="font-editorial text-2xl font-medium tracking-tight text-ink">
@@ -137,27 +177,30 @@ export function AppShell({
       <div
         aria-hidden="true"
         onClick={() => setMenuOpen(false)}
-        className={`fixed inset-0 z-40 bg-black/40 backdrop-blur-[2px] transition-opacity duration-200 ${
-          menuOpen ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none"
+        className={`fixed inset-0 z-40 bg-black/45 backdrop-blur-[3px] transition-opacity duration-200 ${
+          menuOpen
+            ? "opacity-100 pointer-events-auto"
+            : "opacity-0 pointer-events-none"
         }`}
       />
 
-      {/* Slide-over top-left menu drawer (mobile & desktop) */}
+      {/* Refined Slide-Over Navigation Drawer */}
       <aside
         role="dialog"
         aria-modal="true"
         aria-label="Dictionary navigation"
-        className={`fixed inset-y-0 left-0 z-50 flex w-[290px] max-w-[85vw] flex-col border-r border-hairline bg-[var(--bg-elevated)] shadow-xl transition-transform duration-250 ease-out ${
+        className={`fixed inset-y-0 left-0 z-50 flex w-[312px] max-w-[88vw] flex-col border-r border-hairline bg-[var(--bg)] shadow-2xl transition-transform duration-280 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           menuOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
-        <div className="flex h-16 items-center justify-between border-b border-hairline px-5">
+        {/* Drawer Header */}
+        <div className="flex h-[70px] items-center justify-between border-b border-hairline bg-[var(--bg-elevated)]/75 px-5 backdrop-blur-md">
           <div>
-            <p className="font-editorial text-xl font-medium text-ink">
+            <p className="font-editorial text-[22px] leading-tight font-medium tracking-tight text-ink">
               Lexicon<span className="wordmark-dot">.</span>
             </p>
-            <p className="text-[11px] text-ink-muted">
-              English · Hindi/Urdu · Sanskrit
+            <p className="mt-0.5 text-[11px] font-medium tracking-wide text-ink-muted">
+              Personal Trilingual Dictionary
             </p>
           </div>
           <button
@@ -170,92 +213,225 @@ export function AppShell({
           </button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-3 py-4">
-          <div className="space-y-1">
+        {/* Navigation Sections */}
+        <nav className="flex-1 overflow-y-auto px-3.5 py-5">
+          {/* Primary Section: Home */}
+          <div>
             <Link
               href="/"
-              className={`flex min-h-[46px] items-center justify-between rounded-xl px-3.5 text-sm font-medium transition ${
-                pathname === "/"
-                  ? "bg-[var(--bg-subtle)] text-ink"
-                  : "text-ink-secondary hover:bg-[var(--bg-subtle)]/70 hover:text-ink"
+              prefetch={true}
+              onClick={() => setMenuOpen(false)}
+              className={`group relative flex min-h-[56px] items-center justify-between overflow-hidden rounded-2xl border px-3.5 py-2.5 transition-all duration-200 active:scale-[0.985] ${
+                isHomeActive
+                  ? "border-[var(--accent)]/35 bg-[var(--accent-soft)] shadow-xs"
+                  : "border-hairline bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] hover:shadow-xs"
               }`}
             >
-              <span className="flex items-center gap-3">
-                <Home className="h-4 w-4" />
-                Home
+              {isHomeActive ? (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-y-2.5 left-0 w-1 rounded-r-full bg-[var(--accent)]"
+                />
+              ) : null}
+
+              <span className="flex items-center gap-3 min-w-0">
+                <span
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-transform duration-200 group-hover:scale-105 ${
+                    isHomeActive
+                      ? "border-[var(--accent)]/30 bg-[var(--bg-elevated)] text-[var(--accent)] shadow-xs"
+                      : "border-hairline bg-[var(--bg-subtle)] text-ink"
+                  }`}
+                >
+                  <Home className="h-[18px] w-[18px]" strokeWidth={isHomeActive ? 2.2 : 1.85} />
+                </span>
+                <span className="min-w-0">
+                  <span
+                    className={`block text-sm leading-tight ${
+                      isHomeActive
+                        ? "font-semibold text-ink"
+                        : "font-medium text-ink"
+                    }`}
+                  >
+                    Home
+                  </span>
+                  <span className="mt-0.5 block text-[11px] text-ink-muted truncate">
+                    Search &amp; recent words
+                  </span>
+                </span>
               </span>
-              <span className="text-xs text-ink-muted">{counts.total}</span>
+
+              <span
+                className={`inline-flex min-w-[28px] items-center justify-center rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                  isHomeActive
+                    ? "border-[var(--accent)]/25 bg-[var(--bg-elevated)] text-[var(--accent)]"
+                    : "border-hairline bg-[var(--bg)] text-ink-secondary"
+                }`}
+              >
+                {counts.total}
+              </span>
             </Link>
           </div>
 
-          <div className="mt-6 mb-2 px-3.5 text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
-            Dictionaries
+          {/* Dictionaries Section */}
+          <div className="mt-6 mb-2.5 px-1.5 flex items-center justify-between">
+            <span className="text-[11px] font-semibold tracking-[0.12em] text-ink-muted uppercase">
+              Dictionaries
+            </span>
+            <span className="text-[10px] font-medium text-ink-muted">
+              Roman Script
+            </span>
           </div>
 
-          <div className="space-y-1">
+          <div className="space-y-2.5">
             {NAV_DICTIONARIES.map((item) => {
+              const Icon = item.icon;
               const active = pathname === item.href;
               return (
                 <Link
                   key={item.id}
                   href={item.href}
-                  className={`flex min-h-[48px] items-center justify-between rounded-xl px-3.5 text-sm font-medium transition ${
+                  prefetch={true}
+                  onClick={() => setMenuOpen(false)}
+                  style={
                     active
-                      ? "bg-[var(--bg-subtle)] text-ink"
-                      : "text-ink-secondary hover:bg-[var(--bg-subtle)]/70 hover:text-ink"
+                      ? {
+                          backgroundColor: item.activeBg,
+                          borderColor: item.activeBorder,
+                        }
+                      : undefined
+                  }
+                  className={`group relative flex min-h-[60px] items-center justify-between overflow-hidden rounded-2xl border px-3.5 py-2.5 transition-all duration-200 active:scale-[0.985] ${
+                    active
+                      ? "shadow-xs"
+                      : "border-hairline bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] hover:-translate-y-[1px] hover:shadow-xs"
                   }`}
                 >
-                  <span className="flex items-center gap-3">
-                    <LanguageDot language={item.id} />
-                    <span>
-                      <span className="mr-1 text-ink-muted">{item.number}</span>
-                      {item.label}
+                  {active ? (
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-y-2.5 left-0 w-1 rounded-r-full"
+                      style={{ backgroundColor: item.accentBar }}
+                    />
+                  ) : null}
+
+                  <span className="flex items-center gap-3 min-w-0">
+                    <span
+                      style={{
+                        backgroundColor: item.iconBg,
+                        color: item.iconColor,
+                        borderColor: item.activeBorder,
+                      }}
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border shadow-[inset_0_1px_0_rgba(255,255,255,0.45)] transition-transform duration-200 group-hover:scale-105"
+                    >
+                      <Icon className="h-[18px] w-[18px]" strokeWidth={1.9} />
+                    </span>
+
+                    <span className="min-w-0">
+                      <span
+                        className={`block text-sm leading-tight truncate ${
+                          active
+                            ? "font-semibold text-ink"
+                            : "font-medium text-ink"
+                        }`}
+                      >
+                        {item.label}
+                      </span>
+                      <span className="mt-0.5 block text-[11px] text-ink-muted truncate">
+                        {item.subtitle}
+                      </span>
                     </span>
                   </span>
-                  <span className="rounded-full bg-[var(--bg)] px-2 py-0.5 text-xs text-ink-muted border border-hairline">
-                    {counts[item.id]}
+
+                  <span className="flex shrink-0 items-center gap-1">
+                    <span
+                      style={
+                        active
+                          ? {
+                              color: item.iconColor,
+                              borderColor: item.activeBorder,
+                            }
+                          : undefined
+                      }
+                      className={`inline-flex min-w-[28px] items-center justify-center rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                        active
+                          ? "bg-[var(--bg-elevated)]"
+                          : "border-hairline bg-[var(--bg)] text-ink-secondary"
+                      }`}
+                    >
+                      {counts[item.id]}
+                    </span>
+                    <ChevronRight
+                      className={`h-3.5 w-3.5 text-ink-muted transition-transform duration-200 ${
+                        active
+                          ? "opacity-60"
+                          : "opacity-0 -translate-x-1 group-hover:opacity-70 group-hover:translate-x-0"
+                      }`}
+                    />
                   </span>
                 </Link>
               );
             })}
           </div>
-
-          <div className="mt-6 rounded-xl border border-hairline bg-[var(--bg)] p-3.5">
-            <div className="flex items-center gap-2 text-xs font-medium text-ink">
-              <BookOpen className="h-3.5 w-3.5 text-amber-600" />
-              <span>Roman Script Only</span>
-            </div>
-            <p className="mt-1.5 text-xs leading-relaxed text-ink-muted">
-              Search and read English, Hindi/Urdu, and Sanskrit words purely in
-              easy English script.
-            </p>
-          </div>
         </nav>
 
-        <div className="border-t border-hairline p-3 space-y-1">
+        {/* Footer Utilities Section */}
+        <div className="border-t border-hairline bg-[var(--bg-elevated)]/65 p-3.5 space-y-2 backdrop-blur-md">
+          {/* Backup Exports */}
+          <div className="grid grid-cols-2 gap-2">
+            <a
+              href="/api/export?language=all&format=csv"
+              download
+              onClick={() => setMenuOpen(false)}
+              className="btn-glass flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-ink-secondary hover:text-ink"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export CSV
+            </a>
+            <a
+              href="/api/export?language=all&format=json"
+              download
+              onClick={() => setMenuOpen(false)}
+              className="btn-glass flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-ink-secondary hover:text-ink"
+            >
+              <Download className="h-3.5 w-3.5" />
+              JSON
+            </a>
+          </div>
+
+          {/* Theme Toggle */}
           <button
             type="button"
             onClick={toggleTheme}
-            className="flex min-h-[46px] w-full items-center justify-between rounded-xl px-3.5 text-sm font-medium text-ink-secondary transition hover:bg-[var(--bg-subtle)] hover:text-ink"
+            className="btn-glass flex min-h-[46px] w-full items-center justify-between rounded-xl px-3.5 text-sm font-medium text-ink"
           >
-            <span className="flex items-center gap-3">
+            <span className="flex items-center gap-2.5">
               {theme === "dark" ? (
-                <Sun className="h-4 w-4" />
+                <Sun className="h-4 w-4 text-amber-400" />
               ) : (
-                <Moon className="h-4 w-4" />
+                <Moon className="h-4 w-4 text-indigo-600" />
               )}
-              {theme === "dark" ? "Light Mode" : "Dark Mode"}
+              <span>{theme === "dark" ? "Dark Mode" : "Light Mode"}</span>
             </span>
-            <span className="text-xs text-ink-muted">
-              {theme === "dark" ? "On" : "Off"}
+            <span
+              aria-hidden="true"
+              className={`relative inline-flex h-5 w-9 items-center rounded-full border border-hairline transition-colors ${
+                theme === "dark" ? "bg-[var(--accent)]/85" : "bg-[var(--bg-subtle)]"
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                  theme === "dark" ? "translate-x-4" : "translate-x-1"
+                }`}
+              />
             </span>
           </button>
 
+          {/* Logout */}
           <button
             type="button"
             onClick={handleLogout}
             disabled={loggingOut}
-            className="flex min-h-[46px] w-full items-center gap-3 rounded-xl px-3.5 text-sm font-medium text-red-600 transition hover:bg-red-50 disabled:opacity-60 dark:text-red-400 dark:hover:bg-red-950/30"
+            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-red-200/70 bg-red-50/70 px-3.5 text-sm font-medium text-red-600 transition hover:bg-red-100/80 active:scale-[0.985] disabled:opacity-60 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400 dark:hover:bg-red-950/50"
           >
             <LogOut className="h-4 w-4" />
             <span>{loggingOut ? "Locking..." : "Lock & Log out"}</span>

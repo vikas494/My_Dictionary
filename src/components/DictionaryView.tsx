@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   Download,
@@ -8,8 +8,9 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { AppShell, type LanguageCounts } from "@/components/AppShell";
+import { AppShell } from "@/components/AppShell";
 import { LanguageBadge } from "@/components/LanguageBadge";
+import { useLexiconCache } from "@/components/LexiconCacheProvider";
 import { SelectableWordItem } from "@/components/SelectableWordItem";
 import { SelectionToolbar } from "@/components/SelectionToolbar";
 import { WordCard } from "@/components/WordCard";
@@ -28,20 +29,23 @@ const SORT_OPTIONS: { value: SortOption; label: string }[] = [
   { value: "recent", label: "Recent" },
 ];
 
-export function DictionaryView({
-  language,
-  initialWords,
-  initialCounts,
-  dbWarning,
-}: {
-  language: Language;
-  initialWords: WordEntry[];
-  initialCounts: LanguageCounts;
-  dbWarning?: string | null;
-}) {
+export function DictionaryView({ language }: { language: Language }) {
   const meta = LANGUAGE_META[language];
-  const [words, setWords] = useState<WordEntry[]>(initialWords);
-  const [counts, setCounts] = useState<LanguageCounts>(initialCounts);
+  const {
+    counts,
+    dbWarning,
+    getDictionaryWords,
+    isDictionaryLoading,
+    refreshDictionary,
+    upsertWord,
+    removeWords,
+    startBackgroundPrefetch,
+  } = useLexiconCache();
+
+  const cachedWords = getDictionaryWords(language);
+  const words = useMemo(() => cachedWords ?? [], [cachedWords]);
+  const loading = isDictionaryLoading(language);
+
   const [filterQuery, setFilterQuery] = useState("");
   const [sort, setSort] = useState<SortOption>("az");
 
@@ -56,6 +60,12 @@ export function DictionaryView({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [selectionMode, setSelectionMode] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
+
+  // Instant cache display + silent background revalidation & prefetch
+  useEffect(() => {
+    void refreshDictionary(language);
+    startBackgroundPrefetch();
+  }, [language, refreshDictionary, startBackgroundPrefetch]);
 
   const toggleSelected = useCallback((id: string) => {
     setSelectedIds((prev) => {
@@ -113,7 +123,6 @@ export function DictionaryView({
     return matched;
   }, [words, filterQuery, sort]);
 
-  // Group alphabetically when sorting A-Z or Z-A
   const groupedEntries = useMemo(() => {
     if (sort === "recent") {
       return [{ letter: "Recently Added", items: filteredAndSorted }];
@@ -131,23 +140,6 @@ export function DictionaryView({
       items,
     }));
   }, [filteredAndSorted, sort]);
-
-  const reloadDictionary = useCallback(async () => {
-    try {
-      const res = await fetch(
-        `/api/words?language=${language}&sort=${sort}&limit=500`
-      );
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        words?: WordEntry[];
-        counts?: LanguageCounts;
-      };
-      if (data.words) setWords(data.words);
-      if (data.counts) setCounts(data.counts);
-    } catch {
-      // Ignore silent refresh error
-    }
-  }, [language, sort]);
 
   const lookupWord = useCallback(
     async (
@@ -193,7 +185,7 @@ export function DictionaryView({
         }
         setSelectedWord(data.word);
         setLookupSource(data.source);
-        void reloadDictionary();
+        upsertWord(data.word);
       } catch {
         setError("Network error. Please try again.");
       } finally {
@@ -202,7 +194,7 @@ export function DictionaryView({
         setSearchingTerm("");
       }
     },
-    [language, reloadDictionary]
+    [language, upsertWord]
   );
 
   const handleDelete = useCallback(
@@ -216,10 +208,9 @@ export function DictionaryView({
       }
       setSelectedWord(null);
       setLookupSource(undefined);
-      setWords((prev) => prev.filter((item) => item.id !== entry.id));
-      void reloadDictionary();
+      removeWords([entry.id]);
     },
-    [reloadDictionary]
+    [removeWords]
   );
 
   const handleBulkDelete = useCallback(async () => {
@@ -238,16 +229,14 @@ export function DictionaryView({
         setError(data.error ?? "Failed to delete selected words.");
         return;
       }
-      const deletedSet = new Set(ids);
-      setWords((prev) => prev.filter((item) => !deletedSet.has(item.id)));
+      removeWords(ids);
       exitSelection();
-      void reloadDictionary();
     } catch {
       setError("Network error while deleting selected words.");
     } finally {
       setBulkDeleting(false);
     }
-  }, [bulkDeleting, exitSelection, reloadDictionary, selectedIds]);
+  }, [bulkDeleting, exitSelection, removeWords, selectedIds]);
 
   return (
     <AppShell counts={counts}>
@@ -294,7 +283,9 @@ export function DictionaryView({
               <div className="mb-2.5 flex items-center gap-2">
                 <LanguageBadge language={language} />
                 <span className="text-xs text-ink-muted">
-                  {words.length} saved {words.length === 1 ? "entry" : "entries"}
+                  {cachedWords === null && loading
+                    ? "Loading..."
+                    : `${words.length} saved ${words.length === 1 ? "entry" : "entries"}`}
                   {words.length > 0
                     ? selectionMode
                       ? " · Tap words to select"
@@ -387,8 +378,15 @@ export function DictionaryView({
             </div>
           ) : null}
 
-          {/* Word list */}
-          {filteredAndSorted.length > 0 ? (
+          {/* Word list or instant first-visit skeleton */}
+          {cachedWords === null && loading ? (
+            <div className="space-y-3" aria-label="Loading dictionary words">
+              <div className="skeleton-line h-5 w-8 rounded" />
+              <div className="skeleton-line h-[74px] w-full rounded-2xl" />
+              <div className="skeleton-line h-[74px] w-full rounded-2xl" />
+              <div className="skeleton-line h-[74px] w-full rounded-2xl" />
+            </div>
+          ) : filteredAndSorted.length > 0 ? (
             <div className={`space-y-6 ${selectionMode ? "pb-20" : ""}`}>
               {groupedEntries.map((group) => (
                 <section key={group.letter}>
@@ -477,6 +475,7 @@ export function DictionaryView({
               </div>
             </div>
           )}
+
           {selectionMode ? (
             <SelectionToolbar
               selectedCount={selectedIds.size}

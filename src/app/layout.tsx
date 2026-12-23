@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { cookies } from "next/headers";
 import { Inter, Newsreader } from "next/font/google";
 import { ThemeProvider } from "@/components/ThemeProvider";
+import { LexiconCacheProvider } from "@/components/LexiconCacheProvider";
 import { ServiceWorkerRegister } from "@/components/ServiceWorkerRegister";
 import "./globals.css";
 
@@ -70,7 +71,9 @@ export default async function RootLayout({
     >
       <body className="min-h-dvh antialiased">
         <ThemeProvider initialTheme={initialTheme}>
-          {children}
+          <LexiconCacheProvider>
+            {children}
+          </LexiconCacheProvider>
           <ServiceWorkerRegister />
         </ThemeProvider>
       </body>
