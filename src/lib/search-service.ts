@@ -3,7 +3,7 @@ import type {
   NewWordInput,
   SearchResponsePayload,
 } from "@/lib/types";
-import { normalizeWord } from "@/lib/validation";
+import { normalizeContext, normalizeWord } from "@/lib/validation";
 import { lookupWordWithGemini } from "@/lib/gemini";
 import { aiSearchRateLimiter, type SlidingWindowRateLimiter } from "@/lib/rate-limit";
 import { getWordRepository, type WordRepository } from "@/lib/word-repository";
@@ -22,16 +22,20 @@ export interface SearchDependencies {
   repository?: WordRepository;
   aiLookup?: (
     word: string,
-    languageHint: LanguageFilter
+    languageHint: LanguageFilter,
+    contextSentence?: string | null
   ) => Promise<NewWordInput>;
   rateLimiter?: SlidingWindowRateLimiter;
   rateLimitKey?: string;
 }
 
 /**
- * Database-first lookup pipeline:
- * 1. Normalize term (trim, collapse whitespace, lowercase).
- * 2. Check DB first; if found and !forceRefresh, touch metrics and return with ZERO AI calls.
+ * Database-first lookup pipeline (supports both standard Word and Context searches):
+ * 1. Normalize term (and context sentence if provided) WITHOUT auto-correcting spelling.
+ * 2. Check DB first:
+ *    - Word mode: matches (normalized_word, language, normalized_context = "").
+ *    - Context mode: matches (normalized_word, language, normalized_context).
+ *    If found and !forceRefresh, touch metrics and return with ZERO AI calls.
  * 3. Only on cache miss or explicit forceRefresh, check AI quota limiter, call Gemini,
  *    store the structured result in DB, and return.
  */
@@ -40,6 +44,7 @@ export async function searchWordDbFirst(
     word: string;
     language: LanguageFilter;
     forceRefresh?: boolean;
+    contextSentence?: string | null;
   },
   deps: SearchDependencies = {}
 ): Promise<SearchResponsePayload> {
@@ -49,9 +54,15 @@ export async function searchWordDbFirst(
   const limitKey = deps.rateLimitKey ?? "global-ai-search";
 
   const normalized = normalizeWord(input.word);
+  const cleanContext = input.contextSentence?.trim() || null;
+  const normalizedCtx = cleanContext ? normalizeContext(cleanContext) : "";
 
   if (!input.forceRefresh) {
-    const cached = await repository.findExact(normalized, input.language);
+    const cached = await repository.findExact(
+      normalized,
+      input.language,
+      normalizedCtx
+    );
     if (cached) {
       const updated = (await repository.touchWord(cached.id)) ?? cached;
       return {
@@ -69,13 +80,14 @@ export async function searchWordDbFirst(
     );
   }
 
-  const generated = await aiLookup(input.word, input.language);
+  const generated = await aiLookup(input.word, input.language, cleanContext);
 
-  // If the AI normalized the display word differently, keep the user's normalized term
-  // so future lookups hit the cache immediately.
+  // Preserve the user's exact raw normalized word & context so future lookups hit cache immediately.
   const toSave: NewWordInput = {
     ...generated,
     normalized_word: normalized,
+    context_sentence: cleanContext,
+    normalized_context: normalizedCtx,
   };
 
   const saved = await repository.upsertWord(toSave);

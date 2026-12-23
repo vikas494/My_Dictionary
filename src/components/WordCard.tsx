@@ -298,6 +298,24 @@ export function WordCard({
 
       <hr className="my-6 border-hairline" />
 
+      {/* Subtle Context Quote Block — rendered ONLY when context_sentence is non-null */}
+      {entry.context_sentence ? (
+        <section
+          aria-labelledby={`context-quote-${entry.id}`}
+          className="mb-6 rounded-xl border border-indigo-200/70 bg-indigo-50/60 px-4 py-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/25"
+        >
+          <h3
+            id={`context-quote-${entry.id}`}
+            className="text-[11px] font-semibold tracking-wider text-indigo-700 uppercase dark:text-indigo-300"
+          >
+            Context
+          </h3>
+          <blockquote className="mt-1.5 font-editorial text-[16px] leading-relaxed italic text-ink">
+            &ldquo;{entry.context_sentence}&rdquo;
+          </blockquote>
+        </section>
+      ) : null}
+
       {/* Core Meaning */}
       <section aria-labelledby={`meaning-${entry.id}`}>
         <h3

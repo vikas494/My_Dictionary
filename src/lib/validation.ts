@@ -4,6 +4,9 @@ import type { Language } from "@/lib/types";
 // Strict English/Latin script pattern allowed for user lookup terms.
 export const SAFE_WORD_REGEX = /^[a-zA-Z0-9\s\-']+$/;
 
+// Safe English/Latin script pattern for natural Context sentences.
+export const SAFE_CONTEXT_REGEX = /^[a-zA-Z0-9\s.,?!'"()\-:;]+$/;
+
 // Detects Devanagari, Arabic/Nastaliq, Urdu extensions, and other non-Latin scripts
 // where the product requires strictly English/Romanized script.
 const NON_ROMAN_SCRIPT_REGEX =
@@ -32,6 +35,10 @@ export function stripControlChars(value: string): string {
 }
 
 export function normalizeWord(raw: string): string {
+  return stripControlChars(raw).trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+export function normalizeContext(raw: string): string {
   return stripControlChars(raw).trim().replace(/\s+/g, " ").toLowerCase();
 }
 
@@ -89,11 +96,68 @@ export const wordTermSchema = z
       "That looks like a command rather than a word. Enter a vocabulary word or short phrase.",
   });
 
-export const searchRequestSchema = z.object({
-  word: wordTermSchema,
-  language: languageFilterSchema.default("auto"),
-  forceRefresh: z.boolean().optional().default(false),
-});
+export const contextSentenceSchema = z
+  .string()
+  .transform((val) => stripControlChars(val).trim().replace(/\s+/g, " "))
+  .refine((val) => val.length >= 3 && val.length <= 500, {
+    message: "Context sentence must be between 3 and 500 characters.",
+  })
+  .refine((val) => SAFE_CONTEXT_REGEX.test(val), {
+    message:
+      "Please write the context sentence in English (Roman) script with standard punctuation only.",
+  })
+  .refine((val) => /[a-zA-Z]/.test(val), {
+    message: "Context sentence must contain letters.",
+  })
+  .refine((val) => !hasSuspiciousInjectionPattern(val), {
+    message:
+      "Context sentence contains disallowed instruction patterns. Enter a natural sentence instead.",
+  });
+
+export const searchRequestSchema = z
+  .object({
+    word: wordTermSchema,
+    language: languageFilterSchema.default("auto"),
+    forceRefresh: z.boolean().optional().default(false),
+    mode: z.enum(["word", "context"]).optional().default("word"),
+    contextSentence: z.string().nullish(),
+  })
+  .superRefine((data, ctx) => {
+    const rawContext = (data.contextSentence ?? "").trim();
+    if (data.mode === "context" && rawContext.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["contextSentence"],
+        message: "Please enter the sentence where this word appears.",
+      });
+      return;
+    }
+    if (rawContext.length > 0) {
+      const checked = contextSentenceSchema.safeParse(rawContext);
+      if (!checked.success) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["contextSentence"],
+          message:
+            checked.error.issues[0]?.message ?? "Invalid context sentence.",
+        });
+      }
+    }
+  })
+  .transform((data) => {
+    const rawContext = (data.contextSentence ?? "").trim();
+    const cleanedContext =
+      rawContext.length > 0
+        ? stripControlChars(rawContext).trim().replace(/\s+/g, " ")
+        : null;
+    return {
+      word: data.word,
+      language: data.language,
+      forceRefresh: data.forceRefresh,
+      mode: cleanedContext ? ("context" as const) : ("word" as const),
+      contextSentence: cleanedContext,
+    };
+  });
 
 export const suggestQuerySchema = z.object({
   q: z
@@ -105,6 +169,11 @@ export const suggestQuerySchema = z.object({
     }),
   language: languageFilterSchema.default("auto"),
   limit: z.coerce.number().int().min(1).max(20).default(8),
+  spelling: z
+    .enum(["true", "false", "1", "0"])
+    .optional()
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
 });
 
 export const wordsQuerySchema = z.object({

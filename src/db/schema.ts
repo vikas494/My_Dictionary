@@ -29,6 +29,9 @@ export const words = pgTable(
     word: text("word").notNull(),
     normalizedWord: text("normalized_word").notNull(),
     language: languageEnum("language").notNull(),
+    contextSentence: text("context_sentence"),
+    // Empty string represents NULL context so composite unique B-tree indexes deduplicate cleanly.
+    normalizedContext: text("normalized_context").notNull().default(""),
     pronunciationPhonetic: text("pronunciation_phonetic").notNull(),
     pronunciationSyllables: text("pronunciation_syllables").notNull().default(""),
     pronunciationIpa: text("pronunciation_ipa").notNull(),
@@ -49,9 +52,10 @@ export const words = pgTable(
       .notNull(),
   },
   (table) => [
-    uniqueIndex("words_normalized_word_language_uidx").on(
+    uniqueIndex("words_word_lang_ctx_uidx").on(
       table.normalizedWord,
-      table.language
+      table.language,
+      table.normalizedContext
     ),
     index("words_language_normalized_word_idx").on(
       table.language,

@@ -123,6 +123,12 @@ export const aiSearchRateLimiter = new SlidingWindowRateLimiter({
   windowMs: 60 * 1000,
 });
 
+// Separate lightweight quota for live spelling-correction suggestions (30/min).
+export const spellSuggestRateLimiter = new SlidingWindowRateLimiter({
+  maxRequests: 30,
+  windowMs: 60 * 1000,
+});
+
 export function getClientIp(request: Request): string {
   const forwarded = request.headers.get("x-forwarded-for");
   if (forwarded) {

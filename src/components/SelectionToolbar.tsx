@@ -10,6 +10,7 @@ export function SelectionToolbar({
   onSelectAllToggle,
   onDelete,
   onCancel,
+  bottomOffsetClass = "bottom-5",
 }: {
   selectedCount: number;
   totalCount: number;
@@ -17,6 +18,7 @@ export function SelectionToolbar({
   onSelectAllToggle: () => void;
   onDelete: () => Promise<void>;
   onCancel: () => void;
+  bottomOffsetClass?: string;
 }) {
   const [confirming, setConfirming] = useState(false);
 
@@ -40,7 +42,7 @@ export function SelectionToolbar({
     <div
       role="region"
       aria-label="Bulk selection actions"
-      className="fixed inset-x-0 bottom-5 z-40 flex justify-center px-4 pointer-events-none animate-fade-up"
+      className={`fixed inset-x-0 ${bottomOffsetClass} z-40 flex justify-center px-4 pointer-events-none animate-fade-up`}
     >
       <div className="pointer-events-auto flex w-full max-w-md items-center justify-between gap-2 rounded-2xl border border-hairline bg-[var(--bg-elevated)]/92 px-3 py-2.5 shadow-2xl backdrop-blur-xl">
         <div className="flex items-center gap-2 min-w-0">

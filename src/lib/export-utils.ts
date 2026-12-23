@@ -15,6 +15,7 @@ export function wordsToCsv(entries: WordEntry[]): string {
   const headers = [
     "Word",
     "Language",
+    "Context Sentence",
     "Phonetic Pronunciation",
     "Syllables",
     "IPA",
@@ -43,6 +44,7 @@ export function wordsToCsv(entries: WordEntry[]): string {
     return [
       entry.word,
       entry.language,
+      entry.context_sentence ?? "",
       entry.pronunciation_phonetic,
       entry.pronunciation_syllables,
       entry.pronunciation_ipa,

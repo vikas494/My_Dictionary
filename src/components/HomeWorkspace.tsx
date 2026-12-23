@@ -6,16 +6,23 @@ import {
   AlertCircle,
   ArrowRight,
   Clock,
+  MessageSquareQuote,
   Search,
   Sparkles,
   X,
 } from "lucide-react";
 import { AppShell, type LanguageCounts } from "@/components/AppShell";
+import { BottomTabBar, type HomeTab } from "@/components/BottomTabBar";
 import { LanguageBadge } from "@/components/LanguageBadge";
 import { SelectableWordItem } from "@/components/SelectableWordItem";
 import { SelectionToolbar } from "@/components/SelectionToolbar";
 import { WordCard } from "@/components/WordCard";
 import { WordCardSkeleton } from "@/components/WordCardSkeleton";
+import {
+  buildDropdownOptions,
+  WordSuggestionsDropdown,
+  type DropdownOption,
+} from "@/components/WordSuggestionsDropdown";
 import {
   LANGUAGE_META,
   type LanguageFilter,
@@ -39,6 +46,13 @@ const QUICK_STARTERS = [
   { word: "titiksha", language: "sanskrit" as const },
 ];
 
+function isInteractiveSwipeOrigin(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return Boolean(
+    target.closest("input, textarea, select, button, a, [contenteditable='true']")
+  );
+}
+
 export function HomeWorkspace({
   initialRecentWords,
   initialCounts,
@@ -52,11 +66,22 @@ export function HomeWorkspace({
     useState<WordEntry[]>(initialRecentWords);
   const [counts, setCounts] = useState<LanguageCounts>(initialCounts);
 
+  // Two homepage tabs: "word" & "context"
+  const [activeTab, setActiveTab] = useState<HomeTab>("word");
+
+  // Word tab state
   const [query, setQuery] = useState("");
+  // Context tab state
+  const [contextSentence, setContextSentence] = useState("");
+  const [contextWord, setContextWord] = useState("");
+
   const [language, setLanguage] = useState<LanguageFilter>("auto");
 
+  // Shared live suggestions (tracks whichever tab input is active)
   const [suggestions, setSuggestions] = useState<WordSuggestion[]>([]);
+  const [spellingSuggestions, setSpellingSuggestions] = useState<string[]>([]);
   const [suggestLoading, setSuggestLoading] = useState(false);
+  const [spellingLoading, setSpellingLoading] = useState(false);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
 
@@ -68,9 +93,73 @@ export function HomeWorkspace({
   const [searchingTerm, setSearchingTerm] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Long-press multi-select state
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [selectionMode, setSelectionMode] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
+
+  // Smooth horizontal swipe drag state
+  const [dragOffsetPx, setDragOffsetPx] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+  const swipeContainerRef = useRef<HTMLDivElement>(null);
+  const swipeStateRef = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    startX: number;
+    startY: number;
+    startTime: number;
+    axis: "none" | "horizontal" | "vertical";
+    lastDx: number;
+  }>({
+    active: false,
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    startTime: 0,
+    axis: "none",
+    lastDx: 0,
+  });
+
+  const inputRef = useRef<HTMLInputElement>(null);
+  const contextWordInputRef = useRef<HTMLInputElement>(null);
+  const wordSearchBoxRef = useRef<HTMLDivElement>(null);
+  const contextSearchBoxRef = useRef<HTMLDivElement>(null);
+  const suggestAbortRef = useRef<AbortController | null>(null);
+  const spellAbortRef = useRef<AbortController | null>(null);
+
+  const activeWordInput = activeTab === "word" ? query : contextWord;
+  const normalizedActiveInput = activeWordInput
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+
+  const hasExactMatchInSuggestions = useMemo(
+    () =>
+      suggestions.some(
+        (s) =>
+          s.normalized_word === normalizedActiveInput &&
+          (language === "auto" || s.language === language) &&
+          !s.context_sentence
+      ),
+    [suggestions, normalizedActiveInput, language]
+  );
+
+  const showAiAction =
+    activeTab === "word" &&
+    normalizedActiveInput.length > 0 &&
+    !hasExactMatchInSuggestions;
+
+  const dropdownOptions = useMemo(
+    () =>
+      buildDropdownOptions({
+        query: activeWordInput,
+        suggestions,
+        spellingSuggestions,
+        showAiAction,
+      }),
+    [activeWordInput, suggestions, spellingSuggestions, showAiAction]
+  );
 
   const toggleSelected = useCallback((id: string) => {
     setSelectedIds((prev) => {
@@ -101,27 +190,16 @@ export function HomeWorkspace({
     setSelectedIds(new Set());
   }, []);
 
-  const inputRef = useRef<HTMLInputElement>(null);
-  const searchBoxRef = useRef<HTMLDivElement>(null);
-  const suggestAbortRef = useRef<AbortController | null>(null);
+  const switchTab = useCallback((tab: HomeTab) => {
+    setActiveTab(tab);
+    setDropdownOpen(false);
+    setActiveIndex(-1);
+    setError(null);
+    setDragOffsetPx(0);
+    setIsDragging(false);
+  }, []);
 
-  const normalizedQuery = query.trim().replace(/\s+/g, " ").toLowerCase();
-
-  const hasExactMatchInSuggestions = useMemo(
-    () =>
-      suggestions.some(
-        (s) =>
-          s.normalized_word === normalizedQuery &&
-          (language === "auto" || s.language === language)
-      ),
-    [suggestions, normalizedQuery, language]
-  );
-
-  // Build dropdown action items (saved suggestions + optional AI lookup action)
-  const showAiAction = normalizedQuery.length > 0 && !hasExactMatchInSuggestions;
-  const totalOptions = suggestions.length + (showAiAction ? 1 : 0);
-
-  // Global keyboard shortcuts: `/` focuses search, `Esc` closes dropdown/clears
+  // Global keyboard shortcuts: `/` focuses active word search, `Esc` closes dropdown
   useEffect(() => {
     function handleGlobalKey(e: KeyboardEvent) {
       const target = e.target as HTMLElement | null;
@@ -133,26 +211,30 @@ export function HomeWorkspace({
 
       if (e.key === "/" && !isTyping) {
         e.preventDefault();
-        inputRef.current?.focus();
+        if (activeTab === "word") {
+          inputRef.current?.focus();
+        } else {
+          contextWordInputRef.current?.focus();
+        }
       } else if (e.key === "Escape") {
         setDropdownOpen(false);
         setActiveIndex(-1);
-        if (document.activeElement === inputRef.current) {
-          inputRef.current?.blur();
+        if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
         }
       }
     }
     window.addEventListener("keydown", handleGlobalKey);
     return () => window.removeEventListener("keydown", handleGlobalKey);
-  }, []);
+  }, [activeTab]);
 
-  // Close dropdown when clicking outside
+  // Close dropdown when clicking outside active search container
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
-      if (
-        searchBoxRef.current &&
-        !searchBoxRef.current.contains(e.target as Node)
-      ) {
+      const target = e.target as Node;
+      const inWord = wordSearchBoxRef.current?.contains(target);
+      const inContext = contextSearchBoxRef.current?.contains(target);
+      if (!inWord && !inContext) {
         setDropdownOpen(false);
         setActiveIndex(-1);
       }
@@ -161,18 +243,24 @@ export function HomeWorkspace({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  // Debounced (200ms) live autocomplete querying the DB first
+  // Two-phase live suggestions:
+  // 1) 200ms debounce: Instant DB exact/prefix/substring/fuzzy matches (0 AI cost).
+  // 2) 420ms debounce: Smart spelling-correction suggestions across all 3 languages (LRU cached + AbortController).
   useEffect(() => {
-    const trimmed = query.trim();
+    const trimmed = activeWordInput.trim();
+    suggestAbortRef.current?.abort();
+    spellAbortRef.current?.abort();
+
     if (!trimmed) {
       setSuggestions([]);
+      setSpellingSuggestions([]);
       setSuggestLoading(false);
+      setSpellingLoading(false);
       setActiveIndex(-1);
       return;
     }
 
-    const timer = setTimeout(async () => {
-      suggestAbortRef.current?.abort();
+    const dbTimer = setTimeout(async () => {
       const controller = new AbortController();
       suggestAbortRef.current = controller;
       setSuggestLoading(true);
@@ -181,17 +269,23 @@ export function HomeWorkspace({
         const params = new URLSearchParams({
           q: trimmed,
           language,
-          limit: "8",
+          limit: "6",
+          spelling: "false",
         });
         const res = await fetch(`/api/suggest?${params.toString()}`, {
           signal: controller.signal,
         });
         if (!res.ok) {
           setSuggestions([]);
+          setSpellingSuggestions([]);
           return;
         }
-        const data = (await res.json()) as { suggestions?: WordSuggestion[] };
+        const data = (await res.json()) as {
+          suggestions?: WordSuggestion[];
+          spellingSuggestions?: string[];
+        };
         setSuggestions(data.suggestions ?? []);
+        setSpellingSuggestions(data.spellingSuggestions ?? []);
         setActiveIndex(-1);
       } catch (err) {
         if ((err as Error).name !== "AbortError") {
@@ -202,8 +296,50 @@ export function HomeWorkspace({
       }
     }, 200);
 
-    return () => clearTimeout(timer);
-  }, [query, language]);
+    let spellTimer: ReturnType<typeof setTimeout> | null = null;
+    if (trimmed.length >= 3) {
+      spellTimer = setTimeout(async () => {
+        const controller = new AbortController();
+        spellAbortRef.current = controller;
+        setSpellingLoading(true);
+
+        try {
+          const params = new URLSearchParams({
+            q: trimmed,
+            language,
+            limit: "6",
+            spelling: "true",
+          });
+          const res = await fetch(`/api/suggest?${params.toString()}`, {
+            signal: controller.signal,
+          });
+          if (!res.ok) return;
+          const data = (await res.json()) as {
+            suggestions?: WordSuggestion[];
+            spellingSuggestions?: string[];
+          };
+          if (data.suggestions) setSuggestions(data.suggestions);
+          setSpellingSuggestions(data.spellingSuggestions ?? []);
+        } catch (err) {
+          if ((err as Error).name !== "AbortError") {
+            // Keep existing instant suggestions cleanly.
+          }
+        } finally {
+          setSpellingLoading(false);
+        }
+      }, 420);
+    } else {
+      setSpellingSuggestions([]);
+      setSpellingLoading(false);
+    }
+
+    return () => {
+      clearTimeout(dbTimer);
+      if (spellTimer) clearTimeout(spellTimer);
+      suggestAbortRef.current?.abort();
+      spellAbortRef.current?.abort();
+    };
+  }, [activeWordInput, language]);
 
   const refreshCountsAndRecent = useCallback(async () => {
     try {
@@ -223,18 +359,28 @@ export function HomeWorkspace({
   const executeLookup = useCallback(
     async (
       term: string,
-      opts?: { lang?: LanguageFilter; forceRefresh?: boolean }
+      opts?: {
+        lang?: LanguageFilter;
+        forceRefresh?: boolean;
+        contextSentence?: string | null;
+      }
     ) => {
       const clean = term.trim().replace(/\s+/g, " ");
       if (!clean) return;
 
+      const cleanContext = opts?.contextSentence?.trim() || null;
       const effectiveLang = opts?.lang ?? language;
       const isRefresh = Boolean(opts?.forceRefresh);
 
       setDropdownOpen(false);
       setActiveIndex(-1);
       setError(null);
-      setQuery(clean);
+
+      if (cleanContext) {
+        setContextWord(clean);
+      } else {
+        setQuery(clean);
+      }
 
       if (isRefresh) {
         setRefreshing(true);
@@ -251,6 +397,8 @@ export function HomeWorkspace({
             word: clean,
             language: effectiveLang,
             forceRefresh: isRefresh,
+            mode: cleanContext ? "context" : "word",
+            ...(cleanContext ? { contextSentence: cleanContext } : {}),
           }),
         });
 
@@ -268,7 +416,6 @@ export function HomeWorkspace({
         setSelectedWord(data.word);
         setLookupSource(data.source);
 
-        // Optimistically update recent words list so UI responds instantly
         setRecentWords((prev) => {
           const rest = prev.filter((item) => item.id !== data.word!.id);
           return [data.word!, ...rest].slice(0, 12);
@@ -286,6 +433,21 @@ export function HomeWorkspace({
     [language, refreshCountsAndRecent]
   );
 
+  const executeContextSubmit = useCallback(() => {
+    const cleanSentence = contextSentence.trim().replace(/\s+/g, " ");
+    const cleanWord = contextWord.trim().replace(/\s+/g, " ");
+    if (!cleanSentence) {
+      setError("Please enter the sentence in the Context box first.");
+      return;
+    }
+    if (!cleanWord) {
+      setError("Please enter the specific word you want to understand.");
+      contextWordInputRef.current?.focus();
+      return;
+    }
+    void executeLookup(cleanWord, { contextSentence: cleanSentence });
+  }, [contextSentence, contextWord, executeLookup]);
+
   const openSavedWordInstant = useCallback(
     async (id: string, fallbackEntry?: WordEntry) => {
       setDropdownOpen(false);
@@ -295,14 +457,23 @@ export function HomeWorkspace({
       if (fallbackEntry) {
         setSelectedWord(fallbackEntry);
         setLookupSource("cache");
-        setQuery(fallbackEntry.word);
-        // Touch search metrics silently in background (still 0 AI calls!)
+        if (fallbackEntry.context_sentence) {
+          setContextSentence(fallbackEntry.context_sentence);
+          setContextWord(fallbackEntry.word);
+        } else {
+          setQuery(fallbackEntry.word);
+        }
+        // Touch search metrics silently in background (0 AI calls)
         void fetch("/api/search", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             word: fallbackEntry.word,
             language: fallbackEntry.language,
+            mode: fallbackEntry.context_sentence ? "context" : "word",
+            ...(fallbackEntry.context_sentence
+              ? { contextSentence: fallbackEntry.context_sentence }
+              : {}),
           }),
         }).then(() => refreshCountsAndRecent());
         return;
@@ -321,13 +492,22 @@ export function HomeWorkspace({
         }
         setSelectedWord(data.word);
         setLookupSource("cache");
-        setQuery(data.word.word);
+        if (data.word.context_sentence) {
+          setContextSentence(data.word.context_sentence);
+          setContextWord(data.word.word);
+        } else {
+          setQuery(data.word.word);
+        }
         void fetch("/api/search", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             word: data.word.word,
             language: data.word.language,
+            mode: data.word.context_sentence ? "context" : "word",
+            ...(data.word.context_sentence
+              ? { contextSentence: data.word.context_sentence }
+              : {}),
           }),
         }).then(() => refreshCountsAndRecent());
       } catch {
@@ -337,6 +517,44 @@ export function HomeWorkspace({
       }
     },
     [refreshCountsAndRecent]
+  );
+
+  const handleSelectDropdownOption = useCallback(
+    (option: DropdownOption) => {
+      if (option.kind === "saved" && option.suggestion) {
+        if (activeTab === "context" && contextSentence.trim()) {
+          // Fill clicked word into Context tab and run context search.
+          void executeLookup(option.suggestion.word, {
+            contextSentence: contextSentence.trim(),
+          });
+        } else {
+          void openSavedWordInstant(option.suggestion.id);
+        }
+        return;
+      }
+
+      if (option.kind === "spelling") {
+        // Strictly opt-in: user explicitly tapped a spelling suggestion.
+        if (activeTab === "context") {
+          setContextWord(option.word);
+          setDropdownOpen(false);
+          if (contextSentence.trim()) {
+            void executeLookup(option.word, {
+              contextSentence: contextSentence.trim(),
+            });
+          } else {
+            contextWordInputRef.current?.focus();
+          }
+        } else {
+          void executeLookup(option.word);
+        }
+        return;
+      }
+
+      // Direct AI lookup of the exact typed term (no auto-correct!)
+      void executeLookup(query);
+    },
+    [activeTab, contextSentence, executeLookup, openSavedWordInstant, query]
   );
 
   const handleDeleteWord = useCallback(
@@ -385,403 +603,641 @@ export function HomeWorkspace({
 
   function handleInputKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
     if (!dropdownOpen && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
-      if (totalOptions > 0) setDropdownOpen(true);
+      if (dropdownOptions.length > 0) setDropdownOpen(true);
       return;
     }
 
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      if (totalOptions > 0) {
-        setActiveIndex((prev) => (prev + 1) % totalOptions);
+      if (dropdownOptions.length > 0) {
+        setActiveIndex((prev) => (prev + 1) % dropdownOptions.length);
       }
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      if (totalOptions > 0) {
-        setActiveIndex((prev) => (prev - 1 + totalOptions) % totalOptions);
+      if (dropdownOptions.length > 0) {
+        setActiveIndex(
+          (prev) => (prev - 1 + dropdownOptions.length) % dropdownOptions.length
+        );
       }
     } else if (e.key === "Enter") {
       e.preventDefault();
       if (dropdownOpen && activeIndex >= 0) {
-        if (activeIndex < suggestions.length) {
-          const picked = suggestions[activeIndex];
-          if (picked) void openSavedWordInstant(picked.id);
-          return;
-        }
-        if (showAiAction) {
-          void executeLookup(query);
+        const picked = dropdownOptions[activeIndex];
+        if (picked) {
+          handleSelectDropdownOption(picked);
           return;
         }
       }
-      void executeLookup(query);
+      // CRITICAL NO-AUTOCORRECT: submit the EXACT raw typed query!
+      if (activeTab === "context") {
+        executeContextSubmit();
+      } else {
+        void executeLookup(query);
+      }
     }
   }
 
+  // Smooth horizontal swipe gesture handlers (mobile touch + desktop pointer drag)
+  function handleSwipePointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    if (selectedWord || searching || selectionMode) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (isInteractiveSwipeOrigin(e.target)) return;
+
+    swipeStateRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startTime: Date.now(),
+      axis: "none",
+      lastDx: 0,
+    };
+  }
+
+  function handleSwipePointerMove(e: React.PointerEvent<HTMLDivElement>) {
+    const state = swipeStateRef.current;
+    if (!state.active || state.pointerId !== e.pointerId) return;
+
+    const dx = e.clientX - state.startX;
+    const dy = e.clientY - state.startY;
+
+    if (state.axis === "none") {
+      if (Math.hypot(dx, dy) < 10) return;
+      if (Math.abs(dy) >= Math.abs(dx)) {
+        // Vertical scroll wins — release swipe tracking cleanly.
+        state.axis = "vertical";
+        state.active = false;
+        setIsDragging(false);
+        setDragOffsetPx(0);
+        return;
+      }
+      state.axis = "horizontal";
+      setIsDragging(true);
+      setDropdownOpen(false);
+    }
+
+    if (state.axis === "horizontal") {
+      state.lastDx = dx;
+      // Add soft rubber-band resistance at the outer edges.
+      const isPushingPastEdge =
+        (activeTab === "word" && dx > 0) ||
+        (activeTab === "context" && dx < 0);
+      setDragOffsetPx(isPushingPastEdge ? dx * 0.25 : dx);
+    }
+  }
+
+  function finishSwipe() {
+    const state = swipeStateRef.current;
+    if (!state.active) return;
+
+    const dx = state.lastDx;
+    const elapsed = Math.max(1, Date.now() - state.startTime);
+    const velocity = Math.abs(dx) / elapsed;
+    const width = swipeContainerRef.current?.offsetWidth || 360;
+    const threshold = width * 0.18;
+
+    state.active = false;
+    state.pointerId = null;
+
+    if (state.axis === "horizontal") {
+      const shouldSwitch = Math.abs(dx) > threshold || (velocity > 0.35 && Math.abs(dx) > 36);
+      if (shouldSwitch) {
+        if (dx < 0 && activeTab === "word") {
+          setActiveTab("context");
+          setError(null);
+        } else if (dx > 0 && activeTab === "context") {
+          setActiveTab("word");
+          setError(null);
+        }
+      }
+    }
+
+    state.axis = "none";
+    state.lastDx = 0;
+    setIsDragging(false);
+    setDragOffsetPx(0);
+  }
+
+  const baseTranslatePercent = activeTab === "word" ? 0 : -50;
+
   return (
     <AppShell counts={counts}>
-      {dbWarning ? (
-        <div
-          role="alert"
-          className="mb-5 flex items-start gap-2.5 rounded-xl border border-amber-300/70 bg-amber-50 px-4 py-3 text-xs leading-relaxed text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200"
-        >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{dbWarning}</span>
-        </div>
-      ) : null}
-
-      {/* Editorial hero header (compacts subtly when viewing a word) */}
-      <section className={selectedWord || searching ? "mb-5" : "mb-7 pt-2 sm:pt-6"}>
-        {!selectedWord && !searching ? (
-          <div className="mb-7 text-center">
-            <div className="hero-badge mx-auto mb-4 inline-flex items-center gap-2 rounded-full px-3.5 py-1 text-[11px] font-medium tracking-wide text-ink-secondary">
-              <Sparkles className="h-3 w-3 text-amber-500" />
-              <span>English · Hindi/Urdu · Sanskrit</span>
-            </div>
-            <h1 className="font-editorial text-4xl font-medium tracking-tight text-ink sm:text-[54px] sm:leading-[1.08]">
-              Discover a word<span className="wordmark-dot">.</span>
-            </h1>
-            <p className="mx-auto mt-3 max-w-md text-sm leading-relaxed text-ink-secondary sm:text-[15px]">
-              Search any word in Roman script — saved locally for instant,
-              zero-cost future lookups.
-            </p>
+      <div className="pb-24 sm:pb-20">
+        {dbWarning ? (
+          <div
+            role="alert"
+            className="mb-5 flex items-start gap-2.5 rounded-xl border border-amber-300/70 bg-amber-50 px-4 py-3 text-xs leading-relaxed text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{dbWarning}</span>
           </div>
         ) : null}
 
-        {/* Prominent Glowing Search Bar with Live Suggestions */}
-        <div ref={searchBoxRef} className="relative mx-auto max-w-2xl">
-          <div className="search-shell flex flex-col gap-2 rounded-2xl p-2 sm:flex-row sm:items-center">
-            <div className="relative flex flex-1 items-center">
-              <Search
-                className="pointer-events-none ml-3 h-5 w-5 shrink-0 text-ink-muted"
-                strokeWidth={1.85}
-              />
-              <input
-                ref={inputRef}
-                type="text"
-                role="combobox"
-                aria-expanded={dropdownOpen && totalOptions > 0}
-                aria-controls="word-suggestions-listbox"
-                aria-autocomplete="list"
-                aria-label="Search dictionary word"
-                value={query}
-                onFocus={() => {
-                  if (query.trim()) setDropdownOpen(true);
-                }}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                  setDropdownOpen(true);
-                  setError(null);
-                }}
-                onKeyDown={handleInputKeyDown}
-                placeholder="Type ephemeral, sukoon, dharma..."
-                className="h-12 w-full bg-transparent pr-10 pl-3 text-[16px] text-ink placeholder:text-ink-muted focus:outline-none"
-              />
-              {query ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setQuery("");
-                    setSuggestions([]);
-                    setDropdownOpen(false);
-                    setError(null);
-                    inputRef.current?.focus();
-                  }}
-                  aria-label="Clear search"
-                  className="btn-glass absolute right-1 flex h-9 w-9 items-center justify-center rounded-lg text-ink-muted hover:text-ink"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              ) : (
-                <kbd className="pointer-events-none absolute right-2 hidden rounded-md border border-hairline bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-ink-muted shadow-xs sm:inline-block">
-                  /
-                </kbd>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2 border-t border-hairline pt-2 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-2">
-              <label htmlFor="lang-filter" className="sr-only">
-                Language filter
-              </label>
-              <select
-                id="lang-filter"
-                value={language}
-                onChange={(e) => setLanguage(e.target.value as LanguageFilter)}
-                className="btn-glass h-11 flex-1 cursor-pointer rounded-xl px-3 text-xs font-medium text-ink focus:outline-none sm:flex-none"
-              >
-                {FILTER_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-
-              <button
-                type="button"
-                onClick={() => void executeLookup(query)}
-                disabled={!query.trim() || searching}
-                className="btn-premium group inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl px-5 text-sm font-semibold tracking-wide"
-              >
-                <Sparkles className="h-3.5 w-3.5 text-amber-300 transition-transform duration-300 group-hover:scale-125 group-hover:rotate-12 dark:text-amber-600" />
-                <span>Search</span>
-                <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
-              </button>
-            </div>
-          </div>
-
-          {/* Debounced Live Autocomplete Dropdown */}
-          {dropdownOpen && query.trim().length > 0 ? (
+        {/* Active Result or Skeleton */}
+        {searching ? (
+          <WordCardSkeleton word={searchingTerm} />
+        ) : selectedWord ? (
+          <WordCard
+            entry={selectedWord}
+            source={lookupSource}
+            refreshing={refreshing}
+            onBack={() => {
+              setSelectedWord(null);
+              setLookupSource(undefined);
+              setError(null);
+            }}
+            backLabel="Back to Home"
+            onSelectRelated={(word) =>
+              void executeLookup(word, { lang: selectedWord.language })
+            }
+            onRefresh={(entry) =>
+              void executeLookup(entry.word, {
+                lang: entry.language,
+                forceRefresh: true,
+                contextSentence: entry.context_sentence,
+              })
+            }
+            onDelete={handleDeleteWord}
+          />
+        ) : (
+          /* Smooth Left/Right Swipeable Tab Viewport */
+          <div
+            ref={swipeContainerRef}
+            onPointerDown={handleSwipePointerDown}
+            onPointerMove={handleSwipePointerMove}
+            onPointerUp={finishSwipe}
+            onPointerCancel={finishSwipe}
+            className="overflow-x-clip touch-pan-y select-none sm:select-auto"
+          >
             <div
-              id="word-suggestions-listbox"
-              role="listbox"
-              aria-label="Word suggestions"
-              className="surface-card absolute right-0 left-0 z-20 mt-2 overflow-hidden rounded-2xl shadow-lg"
+              className="flex w-[200%] will-change-transform"
+              style={{
+                transform: `translate3d(calc(${baseTranslatePercent}% + ${dragOffsetPx}px), 0, 0)`,
+                transition: isDragging
+                  ? "none"
+                  : "transform 340ms cubic-bezier(0.22, 1, 0.36, 1)",
+              }}
             >
-              {suggestLoading && suggestions.length === 0 ? (
-                <div className="px-4 py-3 text-xs text-ink-muted">
-                  Checking saved words...
-                </div>
-              ) : null}
+              {/* TAB 1: WORD */}
+              <div className="w-1/2 shrink-0 px-0.5">
+                <section className="mb-7 pt-2 sm:pt-6">
+                  <div className="mb-7 text-center">
+                    <div className="hero-badge mx-auto mb-4 inline-flex items-center gap-2 rounded-full px-3.5 py-1 text-[11px] font-medium tracking-wide text-ink-secondary">
+                      <Sparkles className="h-3 w-3 text-amber-500" />
+                      <span>English · Hindi/Urdu · Sanskrit</span>
+                    </div>
+                    <h1 className="font-editorial text-4xl font-medium tracking-tight text-ink sm:text-[54px] sm:leading-[1.08]">
+                      Discover a word<span className="wordmark-dot">.</span>
+                    </h1>
+                    <p className="mx-auto mt-3 max-w-md text-sm leading-relaxed text-ink-secondary sm:text-[15px]">
+                      Search any word in Roman script — saved locally for instant,
+                      zero-cost future lookups.
+                    </p>
+                  </div>
 
-              {suggestions.map((item, idx) => {
-                const active = idx === activeIndex;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="option"
-                    aria-selected={active}
-                    onMouseEnter={() => setActiveIndex(idx)}
-                    onClick={() => void openSavedWordInstant(item.id)}
-                    className={`flex min-h-[54px] w-full items-center justify-between gap-3 border-b border-hairline px-4 py-2.5 text-left transition last:border-b-0 ${
-                      active ? "bg-[var(--bg-subtle)]" : "hover:bg-[var(--bg-subtle)]/70"
-                    }`}
+                  {/* Standard Word Search Bar */}
+                  <div
+                    ref={wordSearchBoxRef}
+                    className="relative mx-auto max-w-2xl"
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <span className="font-editorial text-lg font-medium text-ink">
-                          {item.word}
-                        </span>
-                        <LanguageBadge language={item.language} compact />
+                    <div className="search-shell flex flex-col gap-2 rounded-2xl p-2 sm:flex-row sm:items-center">
+                      <div className="relative flex flex-1 items-center">
+                        <Search
+                          className="pointer-events-none ml-3 h-5 w-5 shrink-0 text-ink-muted"
+                          strokeWidth={1.85}
+                        />
+                        <input
+                          ref={inputRef}
+                          type="text"
+                          role="combobox"
+                          aria-expanded={
+                            activeTab === "word" &&
+                            dropdownOpen &&
+                            dropdownOptions.length > 0
+                          }
+                          aria-controls="word-suggestions-listbox"
+                          aria-autocomplete="list"
+                          aria-label="Search dictionary word"
+                          value={query}
+                          onFocus={() => {
+                            if (query.trim()) setDropdownOpen(true);
+                          }}
+                          onChange={(e) => {
+                            setQuery(e.target.value);
+                            setDropdownOpen(true);
+                            setError(null);
+                          }}
+                          onKeyDown={handleInputKeyDown}
+                          placeholder="Type ephemeral, sukoon, dharma..."
+                          className="h-12 w-full bg-transparent pr-10 pl-3 text-[16px] text-ink placeholder:text-ink-muted focus:outline-none select-text"
+                        />
+                        {query ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setQuery("");
+                              setSuggestions([]);
+                              setSpellingSuggestions([]);
+                              setDropdownOpen(false);
+                              setError(null);
+                              inputRef.current?.focus();
+                            }}
+                            aria-label="Clear search"
+                            className="btn-glass absolute right-1 flex h-9 w-9 items-center justify-center rounded-lg text-ink-muted hover:text-ink"
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        ) : (
+                          <kbd className="pointer-events-none absolute right-2 hidden rounded-md border border-hairline bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-ink-muted shadow-xs sm:inline-block">
+                            /
+                          </kbd>
+                        )}
                       </div>
-                      <p className="truncate text-xs text-ink-secondary">
-                        {item.core_meaning}
+
+                      <div className="flex items-center gap-2 border-t border-hairline pt-2 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-2">
+                        <label htmlFor="lang-filter" className="sr-only">
+                          Language filter
+                        </label>
+                        <select
+                          id="lang-filter"
+                          value={language}
+                          onChange={(e) =>
+                            setLanguage(e.target.value as LanguageFilter)
+                          }
+                          className="btn-glass h-11 flex-1 cursor-pointer rounded-xl px-3 text-xs font-medium text-ink focus:outline-none sm:flex-none"
+                        >
+                          {FILTER_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+
+                        <button
+                          type="button"
+                          onClick={() => void executeLookup(query)}
+                          disabled={!query.trim() || searching}
+                          className="btn-premium group inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl px-5 text-sm font-semibold tracking-wide"
+                        >
+                          <Sparkles className="h-3.5 w-3.5 text-amber-300 transition-transform duration-300 group-hover:scale-125 group-hover:rotate-12 dark:text-amber-600" />
+                          <span>Search</span>
+                          <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {activeTab === "word" &&
+                    dropdownOpen &&
+                    query.trim().length > 0 ? (
+                      <WordSuggestionsDropdown
+                        id="word-suggestions-listbox"
+                        options={dropdownOptions}
+                        activeIndex={activeIndex}
+                        loading={suggestLoading}
+                        spellingLoading={spellingLoading}
+                        language={language}
+                        onHoverIndex={setActiveIndex}
+                        onSelectOption={handleSelectDropdownOption}
+                      />
+                    ) : null}
+
+                    {activeTab === "word" && error ? (
+                      <div
+                        role="alert"
+                        className="mt-3 flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300"
+                      >
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span>{error}</span>
+                      </div>
+                    ) : null}
+                  </div>
+                </section>
+              </div>
+
+              {/* TAB 2: CONTEXT */}
+              <div className="w-1/2 shrink-0 px-0.5">
+                <section className="mb-7 pt-2 sm:pt-6">
+                  <div className="mb-7 text-center">
+                    <div className="hero-badge mx-auto mb-4 inline-flex items-center gap-2 rounded-full px-3.5 py-1 text-[11px] font-medium tracking-wide text-ink-secondary">
+                      <MessageSquareQuote className="h-3 w-3 text-indigo-500" />
+                      <span>Sentence-Aware Lookup</span>
+                    </div>
+                    <h1 className="font-editorial text-4xl font-medium tracking-tight text-ink sm:text-[54px] sm:leading-[1.08]">
+                      Read in context<span className="wordmark-dot">.</span>
+                    </h1>
+                    <p className="mx-auto mt-3 max-w-md text-sm leading-relaxed text-ink-secondary sm:text-[15px]">
+                      Paste a sentence and pick the word — AI decodes its exact
+                      colloquial, poetic, or regional meaning.
+                    </p>
+                  </div>
+
+                  {/* Two-Field Context Search Card */}
+                  <div
+                    ref={contextSearchBoxRef}
+                    className="relative mx-auto max-w-2xl"
+                  >
+                    <div className="search-shell space-y-3 rounded-2xl p-4 sm:p-5">
+                      <div>
+                        <label
+                          htmlFor="context-sentence-input"
+                          className="mb-1.5 block text-[11px] font-semibold tracking-wider text-ink-muted uppercase"
+                        >
+                          Context
+                        </label>
+                        <textarea
+                          id="context-sentence-input"
+                          rows={2}
+                          value={contextSentence}
+                          onChange={(e) => {
+                            setContextSentence(e.target.value);
+                            setError(null);
+                          }}
+                          placeholder='e.g., mar mar ke bukani banadunga'
+                          className="w-full resize-none rounded-xl border border-hairline bg-[var(--bg)] px-3.5 py-2.5 text-[15px] leading-relaxed text-ink placeholder:text-ink-muted focus:border-[var(--accent)] focus:ring-3 focus:ring-[var(--ring)] focus:outline-none select-text"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="context-word-input"
+                          className="mb-1.5 block text-[11px] font-semibold tracking-wider text-ink-muted uppercase"
+                        >
+                          Word
+                        </label>
+                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                          <div className="relative flex-1">
+                            <input
+                              ref={contextWordInputRef}
+                              id="context-word-input"
+                              type="text"
+                              role="combobox"
+                              aria-expanded={
+                                activeTab === "context" &&
+                                dropdownOpen &&
+                                dropdownOptions.length > 0
+                              }
+                              aria-controls="context-word-suggestions-listbox"
+                              aria-autocomplete="list"
+                              value={contextWord}
+                              onFocus={() => {
+                                if (contextWord.trim()) setDropdownOpen(true);
+                              }}
+                              onChange={(e) => {
+                                setContextWord(e.target.value);
+                                setDropdownOpen(true);
+                                setError(null);
+                              }}
+                              onKeyDown={handleInputKeyDown}
+                              placeholder="e.g., bukani"
+                              className="h-12 w-full rounded-xl border border-hairline bg-[var(--bg)] pr-10 pl-3.5 text-[16px] text-ink placeholder:text-ink-muted focus:border-[var(--accent)] focus:ring-3 focus:ring-[var(--ring)] focus:outline-none select-text"
+                            />
+                            {contextWord ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setContextWord("");
+                                  setSuggestions([]);
+                                  setSpellingSuggestions([]);
+                                  setDropdownOpen(false);
+                                  contextWordInputRef.current?.focus();
+                                }}
+                                aria-label="Clear context word"
+                                className="btn-glass absolute top-1/2 right-1.5 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-ink-muted hover:text-ink"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            ) : null}
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <label
+                              htmlFor="context-lang-filter"
+                              className="sr-only"
+                            >
+                              Language filter
+                            </label>
+                            <select
+                              id="context-lang-filter"
+                              value={language}
+                              onChange={(e) =>
+                                setLanguage(e.target.value as LanguageFilter)
+                              }
+                              className="btn-glass h-12 flex-1 cursor-pointer rounded-xl px-3 text-xs font-medium text-ink focus:outline-none sm:flex-none"
+                            >
+                              {FILTER_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+
+                            <button
+                              type="button"
+                              onClick={executeContextSubmit}
+                              disabled={
+                                !contextSentence.trim() ||
+                                !contextWord.trim() ||
+                                searching
+                              }
+                              className="btn-premium group inline-flex h-12 shrink-0 items-center justify-center gap-2 rounded-xl px-5 text-sm font-semibold tracking-wide"
+                            >
+                              <Sparkles className="h-3.5 w-3.5 text-amber-300 transition-transform duration-300 group-hover:scale-125 group-hover:rotate-12 dark:text-amber-600" />
+                              <span>Search</span>
+                              <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {activeTab === "context" &&
+                    dropdownOpen &&
+                    contextWord.trim().length > 0 ? (
+                      <WordSuggestionsDropdown
+                        id="context-word-suggestions-listbox"
+                        options={dropdownOptions}
+                        activeIndex={activeIndex}
+                        loading={suggestLoading}
+                        spellingLoading={spellingLoading}
+                        language={language}
+                        onHoverIndex={setActiveIndex}
+                        onSelectOption={handleSelectDropdownOption}
+                      />
+                    ) : null}
+
+                    {activeTab === "context" && error ? (
+                      <div
+                        role="alert"
+                        className="mt-3 flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300"
+                      >
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span>{error}</span>
+                      </div>
+                    ) : null}
+                  </div>
+                </section>
+              </div>
+            </div>
+
+            {/* Quick dictionary navigation cards (preserved on homepage) */}
+            <section className="mx-auto mt-7 grid max-w-2xl grid-cols-3 gap-2.5 sm:gap-3.5">
+              {(["english", "hindi_urdu", "sanskrit"] as const).map((lang) => {
+                const meta = LANGUAGE_META[lang];
+                const accentGlow =
+                  lang === "english"
+                    ? "rgba(99,102,241,0.12)"
+                    : lang === "hindi_urdu"
+                      ? "rgba(234,88,12,0.12)"
+                      : "rgba(202,138,4,0.14)";
+                return (
+                  <Link
+                    key={lang}
+                    href={`/dictionary/${meta.slug}`}
+                    style={{
+                      backgroundImage: `radial-gradient(120px circle at 100% 0%, ${accentGlow}, transparent 70%)`,
+                    }}
+                    className="card-interactive group flex flex-col justify-between rounded-2xl p-3.5 sm:p-4"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <LanguageBadge language={lang} compact />
+                      <ArrowRight className="hidden h-3.5 w-3.5 text-ink-muted opacity-0 -translate-x-1 transition-all duration-200 group-hover:translate-x-0 group-hover:opacity-100 sm:block" />
+                    </div>
+                    <div className="mt-3.5">
+                      <p className="font-editorial text-2xl font-medium text-ink transition-transform duration-200 group-hover:translate-x-0.5 sm:text-3xl">
+                        {counts[lang]}
+                      </p>
+                      <p className="text-[11px] text-ink-muted">
+                        {counts[lang] === 1 ? "word" : "words"}
                       </p>
                     </div>
-                    <span className="shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-emerald-700 uppercase dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-300">
-                      Saved
-                    </span>
-                  </button>
+                  </Link>
                 );
               })}
+            </section>
 
-              {showAiAction ? (
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={activeIndex === suggestions.length}
-                  onMouseEnter={() => setActiveIndex(suggestions.length)}
-                  onClick={() => void executeLookup(query)}
-                  className={`flex min-h-[52px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition ${
-                    activeIndex === suggestions.length
-                      ? "bg-[var(--accent-soft)]"
-                      : "hover:bg-[var(--bg-subtle)]/70"
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5 text-sm font-medium text-ink">
-                    <Sparkles className="h-4 w-4 text-amber-600" />
-                    <span>
-                      Look up{" "}
-                      <span className="font-editorial italic">
-                        &ldquo;{query.trim()}&rdquo;
-                      </span>{" "}
-                      with AI
-                    </span>
-                  </span>
-                  <span className="shrink-0 text-xs text-ink-muted">
-                    {language === "auto"
-                      ? "Auto-detect"
-                      : LANGUAGE_META[language].shortLabel}
-                  </span>
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-
-          {/* Error banner */}
-          {error ? (
-            <div
-              role="alert"
-              className="mt-3 flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300"
+            {/* Recent Searched Words */}
+            <section
+              className={`mx-auto mt-10 max-w-2xl ${selectionMode ? "pb-20" : ""}`}
             >
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{error}</span>
-            </div>
-          ) : null}
-        </div>
-      </section>
+              <div className="mb-3.5 flex items-center justify-between gap-2">
+                <h2 className="flex items-center gap-2 text-xs font-semibold tracking-wider text-ink-muted uppercase">
+                  <Clock className="h-3.5 w-3.5" />
+                  Recent Searches
+                </h2>
+                {recentWords.length > 0 ? (
+                  <span className="text-xs text-ink-muted">
+                    {selectionMode
+                      ? "Tap cards to select"
+                      : "Hold to select · Swipe tabs"}
+                  </span>
+                ) : null}
+              </div>
 
-      {/* Active Result or Skeleton */}
-      {searching ? (
-        <WordCardSkeleton word={searchingTerm} />
-      ) : selectedWord ? (
-        <WordCard
-          entry={selectedWord}
-          source={lookupSource}
-          refreshing={refreshing}
-          onBack={() => {
+              {recentWords.length > 0 ? (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {recentWords.map((item) => {
+                    const isSelected = selectedIds.has(item.id);
+                    return (
+                      <SelectableWordItem
+                        key={item.id}
+                        selected={isSelected}
+                        selectionMode={selectionMode}
+                        onLongPress={() => enterSelectionWith(item.id)}
+                        onPress={() => {
+                          if (selectionMode) {
+                            toggleSelected(item.id);
+                          } else {
+                            void openSavedWordInstant(item.id, item);
+                          }
+                        }}
+                        className="card-interactive group flex min-h-[86px] items-start gap-3 rounded-2xl p-4 text-left"
+                      >
+                        <div className="flex min-w-0 flex-1 flex-col justify-between">
+                          <div className="flex w-full items-center justify-between gap-2">
+                            <span className="font-editorial text-xl font-medium text-ink transition group-hover:text-[var(--accent)] truncate">
+                              {item.word}
+                            </span>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {item.context_sentence ? (
+                                <span className="rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[9px] font-semibold tracking-wide text-indigo-700 uppercase dark:border-indigo-900/50 dark:bg-indigo-950/40 dark:text-indigo-300">
+                                  Context
+                                </span>
+                              ) : null}
+                              <LanguageBadge language={item.language} compact />
+                            </div>
+                          </div>
+                          <p className="mt-1.5 line-clamp-1 w-full text-xs text-ink-secondary">
+                            {item.core_meaning}
+                          </p>
+                        </div>
+                      </SelectableWordItem>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="surface-card rounded-2xl p-6 text-center">
+                  <p className="font-editorial text-xl text-ink">
+                    Your personal lexicon is ready.
+                  </p>
+                  <p className="mx-auto mt-1.5 max-w-sm text-xs leading-relaxed text-ink-secondary">
+                    Look up your first word above and it will be saved here for
+                    instant offline-style browsing.
+                  </p>
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    {QUICK_STARTERS.map((starter) => (
+                      <button
+                        key={starter.word}
+                        type="button"
+                        onClick={() =>
+                          void executeLookup(starter.word, {
+                            lang: starter.language,
+                          })
+                        }
+                        className="chip-interactive inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-3.5 text-xs font-medium text-ink"
+                      >
+                        <span>{starter.word}</span>
+                        <span className="text-[10px] text-ink-muted">
+                          {LANGUAGE_META[starter.language].shortLabel}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {selectionMode ? (
+          <SelectionToolbar
+            selectedCount={selectedIds.size}
+            totalCount={recentWords.length}
+            deleting={bulkDeleting}
+            bottomOffsetClass="bottom-24 sm:bottom-20"
+            onSelectAllToggle={() => {
+              if (selectedIds.size === recentWords.length) {
+                setSelectedIds(new Set());
+              } else {
+                setSelectedIds(new Set(recentWords.map((w) => w.id)));
+              }
+            }}
+            onDelete={handleBulkDelete}
+            onCancel={exitSelection}
+          />
+        ) : null}
+      </div>
+
+      {/* YouTube-style fixed Bottom Tab Bar (Word & Context) */}
+      <BottomTabBar
+        activeTab={activeTab}
+        onSelectTab={(tab) => {
+          if (selectedWord) {
             setSelectedWord(null);
             setLookupSource(undefined);
-            setError(null);
-          }}
-          backLabel="Back to Home"
-          onSelectRelated={(word) =>
-            void executeLookup(word, { lang: selectedWord.language })
           }
-          onRefresh={(entry) =>
-            void executeLookup(entry.word, {
-              lang: entry.language,
-              forceRefresh: true,
-            })
-          }
-          onDelete={handleDeleteWord}
-        />
-      ) : (
-        <>
-          {/* Quick dictionary navigation cards */}
-          <section className="mx-auto mt-7 grid max-w-2xl grid-cols-3 gap-2.5 sm:gap-3.5">
-            {(["english", "hindi_urdu", "sanskrit"] as const).map((lang) => {
-              const meta = LANGUAGE_META[lang];
-              const accentGlow =
-                lang === "english"
-                  ? "rgba(99,102,241,0.12)"
-                  : lang === "hindi_urdu"
-                    ? "rgba(234,88,12,0.12)"
-                    : "rgba(202,138,4,0.14)";
-              return (
-                <Link
-                  key={lang}
-                  href={`/dictionary/${meta.slug}`}
-                  style={{
-                    backgroundImage: `radial-gradient(120px circle at 100% 0%, ${accentGlow}, transparent 70%)`,
-                  }}
-                  className="card-interactive group flex flex-col justify-between rounded-2xl p-3.5 sm:p-4"
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <LanguageBadge language={lang} compact />
-                    <ArrowRight className="hidden h-3.5 w-3.5 text-ink-muted opacity-0 -translate-x-1 transition-all duration-200 group-hover:translate-x-0 group-hover:opacity-100 sm:block" />
-                  </div>
-                  <div className="mt-3.5">
-                    <p className="font-editorial text-2xl font-medium text-ink transition-transform duration-200 group-hover:translate-x-0.5 sm:text-3xl">
-                      {counts[lang]}
-                    </p>
-                    <p className="text-[11px] text-ink-muted">
-                      {counts[lang] === 1 ? "word" : "words"}
-                    </p>
-                  </div>
-                </Link>
-              );
-            })}
-          </section>
-
-          {/* Recent Searched Words */}
-          <section className={`mx-auto mt-10 max-w-2xl ${selectionMode ? "pb-20" : ""}`}>
-            <div className="mb-3.5 flex items-center justify-between gap-2">
-              <h2 className="flex items-center gap-2 text-xs font-semibold tracking-wider text-ink-muted uppercase">
-                <Clock className="h-3.5 w-3.5" />
-                Recent Searches
-              </h2>
-              {recentWords.length > 0 ? (
-                <span className="text-xs text-ink-muted">
-                  {selectionMode
-                    ? "Tap cards to select"
-                    : "Hold to select · Instant"}
-                </span>
-              ) : null}
-            </div>
-
-            {recentWords.length > 0 ? (
-              <div className="grid gap-3 sm:grid-cols-2">
-                {recentWords.map((item) => {
-                  const isSelected = selectedIds.has(item.id);
-                  return (
-                    <SelectableWordItem
-                      key={item.id}
-                      selected={isSelected}
-                      selectionMode={selectionMode}
-                      onLongPress={() => enterSelectionWith(item.id)}
-                      onPress={() => {
-                        if (selectionMode) {
-                          toggleSelected(item.id);
-                        } else {
-                          void openSavedWordInstant(item.id, item);
-                        }
-                      }}
-                      className="card-interactive group flex min-h-[86px] items-start gap-3 rounded-2xl p-4 text-left"
-                    >
-                      <div className="flex min-w-0 flex-1 flex-col justify-between">
-                        <div className="flex w-full items-center justify-between gap-2">
-                          <span className="font-editorial text-xl font-medium text-ink transition group-hover:text-[var(--accent)]">
-                            {item.word}
-                          </span>
-                          <LanguageBadge language={item.language} compact />
-                        </div>
-                        <p className="mt-1.5 line-clamp-1 w-full text-xs text-ink-secondary">
-                          {item.core_meaning}
-                        </p>
-                      </div>
-                    </SelectableWordItem>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="surface-card rounded-2xl p-6 text-center">
-                <p className="font-editorial text-xl text-ink">
-                  Your personal lexicon is ready.
-                </p>
-                <p className="mx-auto mt-1.5 max-w-sm text-xs leading-relaxed text-ink-secondary">
-                  Look up your first word above and it will be saved here for
-                  instant offline-style browsing.
-                </p>
-                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                  {QUICK_STARTERS.map((starter) => (
-                    <button
-                      key={starter.word}
-                      type="button"
-                      onClick={() =>
-                        void executeLookup(starter.word, {
-                          lang: starter.language,
-                        })
-                      }
-                      className="chip-interactive inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-3.5 text-xs font-medium text-ink"
-                    >
-                      <span>{starter.word}</span>
-                      <span className="text-[10px] text-ink-muted">
-                        {LANGUAGE_META[starter.language].shortLabel}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </section>
-
-          {selectionMode ? (
-            <SelectionToolbar
-              selectedCount={selectedIds.size}
-              totalCount={recentWords.length}
-              deleting={bulkDeleting}
-              onSelectAllToggle={() => {
-                if (selectedIds.size === recentWords.length) {
-                  setSelectedIds(new Set());
-                } else {
-                  setSelectedIds(new Set(recentWords.map((w) => w.id)));
-                }
-              }}
-              onDelete={handleBulkDelete}
-              onCancel={exitSelection}
-            />
-          ) : null}
-        </>
-      )}
+          switchTab(tab);
+        }}
+      />
     </AppShell>
   );
 }

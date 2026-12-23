@@ -152,11 +152,16 @@ export function DictionaryView({
   const lookupWord = useCallback(
     async (
       term: string,
-      opts?: { lang?: Language | "auto"; forceRefresh?: boolean }
+      opts?: {
+        lang?: Language | "auto";
+        forceRefresh?: boolean;
+        contextSentence?: string | null;
+      }
     ) => {
       const clean = term.trim().replace(/\s+/g, " ");
       if (!clean) return;
       const isRefresh = Boolean(opts?.forceRefresh);
+      const cleanContext = opts?.contextSentence?.trim() || null;
       setError(null);
       if (isRefresh) {
         setRefreshing(true);
@@ -173,6 +178,8 @@ export function DictionaryView({
             word: clean,
             language: opts?.lang ?? language,
             forceRefresh: isRefresh,
+            mode: cleanContext ? "context" : "word",
+            ...(cleanContext ? { contextSentence: cleanContext } : {}),
           }),
         });
         const data = (await res.json().catch(() => ({}))) as {
@@ -274,6 +281,7 @@ export function DictionaryView({
             void lookupWord(entry.word, {
               lang: entry.language,
               forceRefresh: true,
+              contextSentence: entry.context_sentence,
             })
           }
           onDelete={handleDelete}
@@ -411,6 +419,11 @@ export function DictionaryView({
                               <span className="font-editorial text-xl font-medium text-ink transition group-hover:text-[var(--accent)]">
                                 {item.word}
                               </span>
+                              {item.context_sentence ? (
+                                <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-indigo-700 uppercase dark:border-indigo-900/50 dark:bg-indigo-950/40 dark:text-indigo-300">
+                                  Context
+                                </span>
+                              ) : null}
                               <span className="text-xs text-ink-muted">
                                 {item.pronunciation_phonetic}
                               </span>

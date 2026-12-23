@@ -23,6 +23,8 @@ export interface WordEntry {
   word: string;
   normalized_word: string;
   language: Language;
+  context_sentence: string | null;
+  normalized_context: string;
   pronunciation_phonetic: string;
   pronunciation_syllables: string;
   pronunciation_ipa: string;
@@ -44,12 +46,16 @@ export interface WordSuggestion {
   language: Language;
   core_meaning: string;
   search_count: number;
+  context_sentence?: string | null;
+  matchType?: "exact" | "prefix" | "contains" | "fuzzy";
 }
 
 export interface NewWordInput {
   word: string;
   normalized_word: string;
   language: Language;
+  context_sentence: string | null;
+  normalized_context: string;
   pronunciation_phonetic: string;
   pronunciation_syllables: string;
   pronunciation_ipa: string;

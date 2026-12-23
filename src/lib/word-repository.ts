@@ -11,11 +11,13 @@ import type {
   WordSuggestion,
 } from "@/lib/types";
 import { normalizeWord } from "@/lib/validation";
+import { isCloseTypo } from "@/lib/fuzzy";
 
 export interface WordRepository {
   findExact(
     normalizedWord: string,
-    language: LanguageFilter
+    language: LanguageFilter,
+    normalizedContext?: string
   ): Promise<WordEntry | null>;
   touchWord(id: string): Promise<WordEntry | null>;
   upsertWord(input: NewWordInput): Promise<WordEntry>;
@@ -42,6 +44,8 @@ function mapRowToEntry(row: WordRow): WordEntry {
     word: row.word,
     normalized_word: row.normalizedWord,
     language: row.language,
+    context_sentence: row.contextSentence ?? null,
+    normalized_context: row.normalizedContext ?? "",
     pronunciation_phonetic: row.pronunciationPhonetic,
     pronunciation_syllables: row.pronunciationSyllables ?? "",
     pronunciation_ipa: row.pronunciationIpa,
@@ -70,15 +74,20 @@ function escapeLikePattern(raw: string): string {
 export class DrizzleWordRepository implements WordRepository {
   async findExact(
     normalizedWord: string,
-    language: LanguageFilter
+    language: LanguageFilter,
+    normalizedContext = ""
   ): Promise<WordEntry | null> {
     const db = getDb();
     const condition =
       language === "auto"
-        ? eq(words.normalizedWord, normalizedWord)
+        ? and(
+            eq(words.normalizedWord, normalizedWord),
+            eq(words.normalizedContext, normalizedContext)
+          )
         : and(
             eq(words.normalizedWord, normalizedWord),
-            eq(words.language, language)
+            eq(words.language, language),
+            eq(words.normalizedContext, normalizedContext)
           );
 
     const rows = await db
@@ -116,6 +125,8 @@ export class DrizzleWordRepository implements WordRepository {
         word: input.word,
         normalizedWord: input.normalized_word,
         language: input.language,
+        contextSentence: input.context_sentence,
+        normalizedContext: input.normalized_context,
         pronunciationPhonetic: input.pronunciation_phonetic,
         pronunciationSyllables: input.pronunciation_syllables,
         pronunciationIpa: input.pronunciation_ipa,
@@ -130,9 +141,14 @@ export class DrizzleWordRepository implements WordRepository {
         lastSearchedAt: now,
       })
       .onConflictDoUpdate({
-        target: [words.normalizedWord, words.language],
+        target: [
+          words.normalizedWord,
+          words.language,
+          words.normalizedContext,
+        ],
         set: {
           word: input.word,
+          contextSentence: input.context_sentence,
           pronunciationPhonetic: input.pronunciation_phonetic,
           pronunciationSyllables: input.pronunciation_syllables,
           pronunciationIpa: input.pronunciation_ipa,
@@ -185,6 +201,7 @@ export class DrizzleWordRepository implements WordRepository {
         language: words.language,
         coreMeaning: words.coreMeaning,
         searchCount: words.searchCount,
+        contextSentence: words.contextSentence,
       })
       .from(words)
       .where(languageFilter ? and(languageFilter, matchFilter) : matchFilter)
@@ -195,14 +212,75 @@ export class DrizzleWordRepository implements WordRepository {
       )
       .limit(limit);
 
-    return rows.map((row) => ({
+    const results: WordSuggestion[] = rows.map((row) => ({
       id: row.id,
       word: row.word,
       normalized_word: row.normalizedWord,
       language: row.language,
       core_meaning: row.coreMeaning,
       search_count: row.searchCount,
+      context_sentence: row.contextSentence ?? null,
+      matchType:
+        row.normalizedWord === normalized
+          ? "exact"
+          : row.normalizedWord.startsWith(normalized)
+            ? "prefix"
+            : "contains",
     }));
+
+    // Instant DB fuzzy match fallback (0 AI cost) for typos like "sukon" -> "sukoon", "dhrma" -> "dharma".
+    if (results.length < limit && normalized.length >= 3) {
+      const seenIds = new Set(results.map((r) => r.id));
+      const pool = await db
+        .select({
+          id: words.id,
+          word: words.word,
+          normalizedWord: words.normalizedWord,
+          language: words.language,
+          coreMeaning: words.coreMeaning,
+          searchCount: words.searchCount,
+          contextSentence: words.contextSentence,
+        })
+        .from(words)
+        .where(languageFilter)
+        .orderBy(desc(words.searchCount), desc(words.lastSearchedAt))
+        .limit(400);
+
+      const fuzzyHits: { row: (typeof pool)[number]; distance: number; similarity: number }[] = [];
+      for (const candidate of pool) {
+        if (seenIds.has(candidate.id)) continue;
+        const check = isCloseTypo(normalized, candidate.normalizedWord);
+        if (check.match) {
+          fuzzyHits.push({
+            row: candidate,
+            distance: check.distance,
+            similarity: check.similarity,
+          });
+        }
+      }
+
+      fuzzyHits.sort(
+        (a, b) =>
+          a.distance - b.distance ||
+          b.similarity - a.similarity ||
+          b.row.searchCount - a.row.searchCount
+      );
+
+      for (const hit of fuzzyHits.slice(0, limit - results.length)) {
+        results.push({
+          id: hit.row.id,
+          word: hit.row.word,
+          normalized_word: hit.row.normalizedWord,
+          language: hit.row.language,
+          core_meaning: hit.row.coreMeaning,
+          search_count: hit.row.searchCount,
+          context_sentence: hit.row.contextSentence ?? null,
+          matchType: "fuzzy",
+        });
+      }
+    }
+
+    return results;
   }
 
   async listWords(options: {
@@ -308,11 +386,13 @@ export class InMemoryWordRepository implements WordRepository {
 
   async findExact(
     normalizedWord: string,
-    language: LanguageFilter
+    language: LanguageFilter,
+    normalizedContext = ""
   ): Promise<WordEntry | null> {
     const matches = this.items.filter(
       (item) =>
         item.normalized_word === normalizedWord &&
+        item.normalized_context === normalizedContext &&
         (language === "auto" || item.language === language)
     );
     if (matches.length === 0) return null;
@@ -337,11 +417,13 @@ export class InMemoryWordRepository implements WordRepository {
     const existing = this.items.find(
       (entry) =>
         entry.normalized_word === input.normalized_word &&
-        entry.language === input.language
+        entry.language === input.language &&
+        entry.normalized_context === input.normalized_context
     );
 
     if (existing) {
       existing.word = input.word;
+      existing.context_sentence = input.context_sentence;
       existing.pronunciation_phonetic = input.pronunciation_phonetic;
       existing.pronunciation_syllables = input.pronunciation_syllables;
       existing.pronunciation_ipa = input.pronunciation_ipa;
@@ -375,7 +457,7 @@ export class InMemoryWordRepository implements WordRepository {
     const normalized = normalizeWord(query);
     if (!normalized) return [];
 
-    return this.items
+    const direct = this.items
       .filter(
         (item) =>
           (language === "auto" || item.language === language) &&
@@ -392,14 +474,52 @@ export class InMemoryWordRepository implements WordRepository {
         return a.normalized_word.localeCompare(b.normalized_word);
       })
       .slice(0, limit)
-      .map((item) => ({
+      .map((item): WordSuggestion => ({
         id: item.id,
         word: item.word,
         normalized_word: item.normalized_word,
         language: item.language,
         core_meaning: item.core_meaning,
         search_count: item.search_count,
+        context_sentence: item.context_sentence,
+        matchType:
+          item.normalized_word === normalized
+            ? "exact"
+            : item.normalized_word.startsWith(normalized)
+              ? "prefix"
+              : "contains",
       }));
+
+    if (direct.length < limit && normalized.length >= 3) {
+      const seen = new Set(direct.map((d) => d.id));
+      const fuzzy = this.items
+        .filter(
+          (item) =>
+            !seen.has(item.id) &&
+            (language === "auto" || item.language === language)
+        )
+        .map((item) => ({ item, check: isCloseTypo(normalized, item.normalized_word) }))
+        .filter((x) => x.check.match)
+        .sort(
+          (a, b) =>
+            a.check.distance - b.check.distance ||
+            b.check.similarity - a.check.similarity
+        )
+        .slice(0, limit - direct.length)
+        .map(({ item }): WordSuggestion => ({
+          id: item.id,
+          word: item.word,
+          normalized_word: item.normalized_word,
+          language: item.language,
+          core_meaning: item.core_meaning,
+          search_count: item.search_count,
+          context_sentence: item.context_sentence,
+          matchType: "fuzzy",
+        }));
+      return [...direct, ...fuzzy];
+    }
+
+    return direct;
   }
 
   async listWords(options: {
