@@ -24,6 +24,7 @@ import {
   WordSuggestionsDropdown,
   type DropdownOption,
 } from "@/components/WordSuggestionsDropdown";
+import { isCloseTypo } from "@/lib/fuzzy";
 import {
   LANGUAGE_META,
   type LanguageFilter,
@@ -69,12 +70,19 @@ function hasActiveTextSelection(target: EventTarget | null): boolean {
   return false;
 }
 
+interface SuggestCacheValue {
+  suggestions: WordSuggestion[];
+  autocompleteSuggestions: string[];
+  spellingSuggestions: string[];
+}
+
 export function HomeWorkspace() {
   const {
     counts,
     recentWords: cachedRecent,
     recentLoading,
     dbWarning,
+    getDictionaryWords,
     refreshRecent,
     upsertWord,
     removeWords,
@@ -94,11 +102,13 @@ export function HomeWorkspace() {
 
   const [language, setLanguage] = useState<LanguageFilter>("auto");
 
-  // Shared live suggestions (tracks whichever tab input is active)
+  // Shared live suggestions (instant local RAM + fast Datamuse/Google Suggest)
   const [suggestions, setSuggestions] = useState<WordSuggestion[]>([]);
+  const [autocompleteSuggestions, setAutocompleteSuggestions] = useState<
+    string[]
+  >([]);
   const [spellingSuggestions, setSpellingSuggestions] = useState<string[]>([]);
   const [suggestLoading, setSuggestLoading] = useState(false);
-  const [spellingLoading, setSpellingLoading] = useState(false);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
 
@@ -142,10 +152,12 @@ export function HomeWorkspace() {
 
   const inputRef = useRef<HTMLInputElement>(null);
   const contextWordInputRef = useRef<HTMLInputElement>(null);
-  const wordSearchBoxRef = useRef<HTMLDivElement>(null);
-  const contextSearchBoxRef = useRef<HTMLDivElement>(null);
+  const wordSearchBoxRef = useRef<HTMLFormElement>(null);
+  const contextWordBoxRef = useRef<HTMLDivElement>(null);
   const suggestAbortRef = useRef<AbortController | null>(null);
-  const spellAbortRef = useRef<AbortController | null>(null);
+  const clientSuggestCacheRef = useRef<Map<string, SuggestCacheValue>>(
+    new Map()
+  );
 
   // Hydrate immediately from RAM cache + kick off quiet idle prefetch for all 3 dictionaries
   useEffect(() => {
@@ -158,6 +170,19 @@ export function HomeWorkspace() {
     .trim()
     .replace(/\s+/g, " ")
     .toLowerCase();
+
+  // Flatten all cached saved words for 0ms instant in-memory prefix/fuzzy filtering
+  const allCachedSavedWords = useMemo(() => {
+    const map = new Map<string, WordEntry>();
+    for (const w of recentWords) map.set(w.id, w);
+    for (const lang of ["english", "hindi_urdu", "sanskrit"] as const) {
+      const list = getDictionaryWords(lang);
+      if (list) {
+        for (const w of list) map.set(w.id, w);
+      }
+    }
+    return Array.from(map.values());
+  }, [getDictionaryWords, recentWords]);
 
   const hasExactMatchInSuggestions = useMemo(
     () =>
@@ -180,11 +205,35 @@ export function HomeWorkspace() {
       buildDropdownOptions({
         query: activeWordInput,
         suggestions,
+        autocompleteSuggestions,
         spellingSuggestions,
         showAiAction,
+        maxItems: 7,
       }),
-    [activeWordInput, suggestions, spellingSuggestions, showAiAction]
+    [
+      activeWordInput,
+      suggestions,
+      autocompleteSuggestions,
+      spellingSuggestions,
+      showAiAction,
+    ]
   );
+
+  const clearSuggestionsState = useCallback(() => {
+    suggestAbortRef.current?.abort();
+    setDropdownOpen(false);
+    setActiveIndex(-1);
+    setSuggestions([]);
+    setAutocompleteSuggestions([]);
+    setSpellingSuggestions([]);
+    setSuggestLoading(false);
+  }, []);
+
+  const blurActiveField = useCallback(() => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  }, []);
 
   const toggleSelected = useCallback((id: string) => {
     setSelectedIds((prev) => {
@@ -215,14 +264,16 @@ export function HomeWorkspace() {
     setSelectedIds(new Set());
   }, []);
 
-  const switchTab = useCallback((tab: HomeTab) => {
-    setActiveTab(tab);
-    setDropdownOpen(false);
-    setActiveIndex(-1);
-    setError(null);
-    setDragOffsetPx(0);
-    setIsDragging(false);
-  }, []);
+  const switchTab = useCallback(
+    (tab: HomeTab) => {
+      setActiveTab(tab);
+      clearSuggestionsState();
+      setError(null);
+      setDragOffsetPx(0);
+      setIsDragging(false);
+    },
+    [clearSuggestionsState]
+  );
 
   // Global keyboard shortcuts: `/` focuses active word search, `Esc` closes dropdown
   useEffect(() => {
@@ -242,50 +293,99 @@ export function HomeWorkspace() {
           contextWordInputRef.current?.focus();
         }
       } else if (e.key === "Escape") {
-        setDropdownOpen(false);
-        setActiveIndex(-1);
-        if (document.activeElement instanceof HTMLElement) {
-          document.activeElement.blur();
-        }
+        clearSuggestionsState();
+        blurActiveField();
       }
     }
     window.addEventListener("keydown", handleGlobalKey);
     return () => window.removeEventListener("keydown", handleGlobalKey);
-  }, [activeTab]);
+  }, [activeTab, blurActiveField, clearSuggestionsState]);
 
-  // Close dropdown when clicking outside active search container
+  // Close dropdown when clicking outside active input or the top-level suggestion portal
   useEffect(() => {
-    function handleClickOutside(e: MouseEvent) {
-      const target = e.target as Node;
-      const inWord = wordSearchBoxRef.current?.contains(target);
-      const inContext = contextSearchBoxRef.current?.contains(target);
-      if (!inWord && !inContext) {
-        setDropdownOpen(false);
-        setActiveIndex(-1);
-      }
+    function handlePointerDownOutside(e: PointerEvent) {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (target.closest("[data-suggestions-portal='true']")) return;
+      if (wordSearchBoxRef.current?.contains(target)) return;
+      if (contextWordBoxRef.current?.contains(target)) return;
+      setDropdownOpen(false);
+      setActiveIndex(-1);
     }
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
+    document.addEventListener("pointerdown", handlePointerDownOutside);
+    return () =>
+      document.removeEventListener("pointerdown", handlePointerDownOutside);
   }, []);
 
-  // Two-phase live suggestions:
-  // 1) 200ms debounce: Instant DB exact/prefix/substring/fuzzy matches (0 AI cost).
-  // 2) 420ms debounce: Smart spelling-correction suggestions across all 3 languages (LRU cached + AbortController).
+  // Ultra-fast Google-like live suggestions:
+  // 1) 0ms instant in-memory Saved word matches (prefix + fuzzy)
+  // 2) Client Map cache check (0ms on backspace / retyping)
+  // 3) 130ms debounced /api/suggest call (Datamuse + Google Suggest + Neon DB in parallel, AbortController canceled!)
   useEffect(() => {
     const trimmed = activeWordInput.trim();
+    const normalized = trimmed.replace(/\s+/g, " ").toLowerCase();
     suggestAbortRef.current?.abort();
-    spellAbortRef.current?.abort();
 
-    if (!trimmed) {
+    if (!normalized || normalized.length < 2) {
       setSuggestions([]);
+      setAutocompleteSuggestions([]);
       setSpellingSuggestions([]);
       setSuggestLoading(false);
-      setSpellingLoading(false);
       setActiveIndex(-1);
       return;
     }
 
-    const dbTimer = setTimeout(async () => {
+    // Step 1: 0ms instant saved word matches from client RAM cache
+    const localSaved: WordSuggestion[] = allCachedSavedWords
+      .filter(
+        (item) =>
+          (language === "auto" || item.language === language) &&
+          (item.normalized_word.includes(normalized) ||
+            (normalized.length >= 3 &&
+              isCloseTypo(normalized, item.normalized_word).match))
+      )
+      .sort((a, b) => {
+        const rank = (w: string) =>
+          w === normalized ? 0 : w.startsWith(normalized) ? 1 : w.includes(normalized) ? 2 : 3;
+        return rank(a.normalized_word) - rank(b.normalized_word);
+      })
+      .slice(0, 4)
+      .map((item) => ({
+        id: item.id,
+        word: item.word,
+        normalized_word: item.normalized_word,
+        language: item.language,
+        core_meaning: item.core_meaning,
+        search_count: item.search_count,
+        context_sentence: item.context_sentence,
+        matchType:
+          item.normalized_word === normalized
+            ? "exact"
+            : item.normalized_word.startsWith(normalized)
+              ? "prefix"
+              : item.normalized_word.includes(normalized)
+                ? "contains"
+                : "fuzzy",
+      }));
+
+    if (localSaved.length > 0) {
+      setSuggestions(localSaved);
+    }
+
+    // Step 2: Check client Map cache (0ms on backspace/retype!)
+    const cacheKey = `${language}:${normalized}`;
+    const cached = clientSuggestCacheRef.current.get(cacheKey);
+    if (cached) {
+      setSuggestions(cached.suggestions);
+      setAutocompleteSuggestions(cached.autocompleteSuggestions);
+      setSpellingSuggestions(cached.spellingSuggestions);
+      setSuggestLoading(false);
+      setActiveIndex(-1);
+      return;
+    }
+
+    // Step 3: Fast 130ms debounced network request (Datamuse + Google Suggest + Neon DB)
+    const timer = setTimeout(async () => {
       const controller = new AbortController();
       suggestAbortRef.current = controller;
       setSuggestLoading(true);
@@ -294,77 +394,50 @@ export function HomeWorkspace() {
         const params = new URLSearchParams({
           q: trimmed,
           language,
-          limit: "6",
-          spelling: "false",
+          limit: "7",
+          spelling: "true",
         });
         const res = await fetch(`/api/suggest?${params.toString()}`, {
           signal: controller.signal,
         });
-        if (!res.ok) {
-          setSuggestions([]);
-          setSpellingSuggestions([]);
-          return;
-        }
+        if (!res.ok) return;
         const data = (await res.json()) as {
           suggestions?: WordSuggestion[];
+          autocompleteSuggestions?: string[];
           spellingSuggestions?: string[];
         };
-        setSuggestions(data.suggestions ?? []);
-        setSpellingSuggestions(data.spellingSuggestions ?? []);
+        const value: SuggestCacheValue = {
+          suggestions: data.suggestions ?? [],
+          autocompleteSuggestions: data.autocompleteSuggestions ?? [],
+          spellingSuggestions: data.spellingSuggestions ?? [],
+        };
+        // Bounded client cache (200 entries)
+        if (clientSuggestCacheRef.current.size >= 200) {
+          const oldest = clientSuggestCacheRef.current.keys().next().value;
+          if (oldest !== undefined) {
+            clientSuggestCacheRef.current.delete(oldest);
+          }
+        }
+        clientSuggestCacheRef.current.set(cacheKey, value);
+
+        setSuggestions(value.suggestions);
+        setAutocompleteSuggestions(value.autocompleteSuggestions);
+        setSpellingSuggestions(value.spellingSuggestions);
         setActiveIndex(-1);
       } catch (err) {
         if ((err as Error).name !== "AbortError") {
-          setSuggestions([]);
+          // Keep instant local matches cleanly
         }
       } finally {
         setSuggestLoading(false);
       }
-    }, 200);
-
-    let spellTimer: ReturnType<typeof setTimeout> | null = null;
-    if (trimmed.length >= 3) {
-      spellTimer = setTimeout(async () => {
-        const controller = new AbortController();
-        spellAbortRef.current = controller;
-        setSpellingLoading(true);
-
-        try {
-          const params = new URLSearchParams({
-            q: trimmed,
-            language,
-            limit: "6",
-            spelling: "true",
-          });
-          const res = await fetch(`/api/suggest?${params.toString()}`, {
-            signal: controller.signal,
-          });
-          if (!res.ok) return;
-          const data = (await res.json()) as {
-            suggestions?: WordSuggestion[];
-            spellingSuggestions?: string[];
-          };
-          if (data.suggestions) setSuggestions(data.suggestions);
-          setSpellingSuggestions(data.spellingSuggestions ?? []);
-        } catch (err) {
-          if ((err as Error).name !== "AbortError") {
-            // Keep instant suggestions cleanly.
-          }
-        } finally {
-          setSpellingLoading(false);
-        }
-      }, 420);
-    } else {
-      setSpellingSuggestions([]);
-      setSpellingLoading(false);
-    }
+    }, 130);
 
     return () => {
-      clearTimeout(dbTimer);
-      if (spellTimer) clearTimeout(spellTimer);
+      clearTimeout(timer);
       suggestAbortRef.current?.abort();
-      spellAbortRef.current?.abort();
     };
-  }, [activeWordInput, language]);
+  }, [activeWordInput, allCachedSavedWords, language]);
 
   const executeLookup = useCallback(
     async (
@@ -373,6 +446,7 @@ export function HomeWorkspace() {
         lang?: LanguageFilter;
         forceRefresh?: boolean;
         contextSentence?: string | null;
+        clearInputsOnSuccess?: boolean;
       }
     ) => {
       const clean = term.trim().replace(/\s+/g, " ");
@@ -381,16 +455,11 @@ export function HomeWorkspace() {
       const cleanContext = opts?.contextSentence?.trim() || null;
       const effectiveLang = opts?.lang ?? language;
       const isRefresh = Boolean(opts?.forceRefresh);
+      const shouldClear = opts?.clearInputsOnSuccess ?? false;
 
-      setDropdownOpen(false);
-      setActiveIndex(-1);
+      clearSuggestionsState();
+      blurActiveField();
       setError(null);
-
-      if (cleanContext) {
-        setContextWord(clean);
-      } else {
-        setQuery(clean);
-      }
 
       if (isRefresh) {
         setRefreshing(true);
@@ -423,6 +492,17 @@ export function HomeWorkspace() {
           return;
         }
 
+        // Auto-clear fields ONLY after a valid successful lookup!
+        if (shouldClear) {
+          if (cleanContext) {
+            setContextSentence("");
+            setContextWord("");
+          } else {
+            setQuery("");
+          }
+          clientSuggestCacheRef.current.clear();
+        }
+
         setSelectedWord(data.word);
         setLookupSource(data.source);
         upsertWord(data.word);
@@ -434,7 +514,7 @@ export function HomeWorkspace() {
         setSearchingTerm("");
       }
     },
-    [language, upsertWord]
+    [blurActiveField, clearSuggestionsState, language, upsertWord]
   );
 
   const executeContextSubmit = useCallback(() => {
@@ -449,25 +529,26 @@ export function HomeWorkspace() {
       contextWordInputRef.current?.focus();
       return;
     }
-    void executeLookup(cleanWord, { contextSentence: cleanSentence });
+    void executeLookup(cleanWord, {
+      contextSentence: cleanSentence,
+      clearInputsOnSuccess: true,
+    });
   }, [contextSentence, contextWord, executeLookup]);
 
   const openSavedWordInstant = useCallback(
     async (id: string, fallbackEntry?: WordEntry) => {
-      setDropdownOpen(false);
-      setActiveIndex(-1);
+      clearSuggestionsState();
+      blurActiveField();
       setError(null);
+
+      // Clear inputs cleanly when opening a saved word
+      setQuery("");
+      setContextSentence("");
+      setContextWord("");
 
       if (fallbackEntry) {
         setSelectedWord(fallbackEntry);
         setLookupSource("cache");
-        if (fallbackEntry.context_sentence) {
-          setContextSentence(fallbackEntry.context_sentence);
-          setContextWord(fallbackEntry.word);
-        } else {
-          setQuery(fallbackEntry.word);
-        }
-        // Silently update recency/counts in background (0 AI calls)
         void fetch("/api/search", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -501,12 +582,6 @@ export function HomeWorkspace() {
         }
         setSelectedWord(data.word);
         setLookupSource("cache");
-        if (data.word.context_sentence) {
-          setContextSentence(data.word.context_sentence);
-          setContextWord(data.word.word);
-        } else {
-          setQuery(data.word.word);
-        }
         upsertWord(data.word);
       } catch {
         setError("Unable to open saved word right now.");
@@ -514,7 +589,7 @@ export function HomeWorkspace() {
         setSearching(false);
       }
     },
-    [upsertWord]
+    [blurActiveField, clearSuggestionsState, upsertWord]
   );
 
   const handleSelectDropdownOption = useCallback(
@@ -523,6 +598,7 @@ export function HomeWorkspace() {
         if (activeTab === "context" && contextSentence.trim()) {
           void executeLookup(option.suggestion.word, {
             contextSentence: contextSentence.trim(),
+            clearInputsOnSuccess: true,
           });
         } else {
           void openSavedWordInstant(option.suggestion.id);
@@ -530,28 +606,37 @@ export function HomeWorkspace() {
         return;
       }
 
-      if (option.kind === "spelling") {
-        // Strictly opt-in: user explicitly tapped a spelling suggestion.
+      if (option.kind === "autocomplete" || option.kind === "spelling") {
+        // Strictly opt-in: user explicitly tapped a suggestion.
         if (activeTab === "context") {
-          setContextWord(option.word);
-          setDropdownOpen(false);
-          if (contextSentence.trim()) {
+          const cleanCtx = contextSentence.trim();
+          if (cleanCtx) {
             void executeLookup(option.word, {
-              contextSentence: contextSentence.trim(),
+              contextSentence: cleanCtx,
+              clearInputsOnSuccess: true,
             });
           } else {
+            setContextWord(option.word);
+            clearSuggestionsState();
             contextWordInputRef.current?.focus();
           }
         } else {
-          void executeLookup(option.word);
+          void executeLookup(option.word, { clearInputsOnSuccess: true });
         }
         return;
       }
 
-      // Direct AI lookup of the exact typed term (no auto-correct!)
-      void executeLookup(query);
+      // Direct AI lookup of the exact raw typed query (no auto-correct!)
+      void executeLookup(query, { clearInputsOnSuccess: true });
     },
-    [activeTab, contextSentence, executeLookup, openSavedWordInstant, query]
+    [
+      activeTab,
+      clearSuggestionsState,
+      contextSentence,
+      executeLookup,
+      openSavedWordInstant,
+      query,
+    ]
   );
 
   const handleDeleteWord = useCallback(
@@ -565,6 +650,7 @@ export function HomeWorkspace() {
       }
       setSelectedWord(null);
       setLookupSource(undefined);
+      clientSuggestCacheRef.current.clear();
       removeWords([entry.id]);
     },
     [removeWords]
@@ -586,6 +672,7 @@ export function HomeWorkspace() {
         setError(data.error ?? "Failed to delete selected words.");
         return;
       }
+      clientSuggestCacheRef.current.clear();
       removeWords(ids);
       exitSelection();
     } catch {
@@ -626,7 +713,7 @@ export function HomeWorkspace() {
       if (activeTab === "context") {
         executeContextSubmit();
       } else {
-        void executeLookup(query);
+        void executeLookup(query, { clearInputsOnSuccess: true });
       }
     }
   }
@@ -676,13 +763,11 @@ export function HomeWorkspace() {
           return;
         }
 
-        // Require clear horizontal dominance (especially when starting on input/textarea)
         const startedOnField =
           state.target instanceof HTMLInputElement ||
           state.target instanceof HTMLTextAreaElement;
 
         if (startedOnField) {
-          // If user is actively selecting text inside a filled field, yield cleanly.
           if (hasActiveTextSelection(state.target)) {
             state.axis = "vertical";
             state.active = false;
@@ -691,13 +776,7 @@ export function HomeWorkspace() {
           if (!(Math.abs(dx) > Math.abs(dy) * 1.4 && Math.abs(dx) > 18)) {
             return;
           }
-          // Blur the input cleanly so mobile keyboard/caret doesn't fight the tab slide!
-          if (
-            document.activeElement instanceof HTMLInputElement ||
-            document.activeElement instanceof HTMLTextAreaElement
-          ) {
-            document.activeElement.blur();
-          }
+          blurActiveField();
         }
 
         state.axis = "horizontal";
@@ -707,14 +786,13 @@ export function HomeWorkspace() {
 
       if (state.axis === "horizontal") {
         state.lastDx = dx;
-        // Soft rubber-band resistance at the outer edges
         const isPushingPastEdge =
           (activeTab === "word" && dx > 0) ||
           (activeTab === "context" && dx < 0);
         setDragOffsetPx(isPushingPastEdge ? dx * 0.22 : dx);
       }
     },
-    [activeTab]
+    [activeTab, blurActiveField]
   );
 
   const endSwipe = useCallback(
@@ -738,9 +816,11 @@ export function HomeWorkspace() {
         if (shouldSwitch) {
           if (dx < 0 && activeTab === "word") {
             setActiveTab("context");
+            clearSuggestionsState();
             setError(null);
           } else if (dx > 0 && activeTab === "context") {
             setActiveTab("word");
+            clearSuggestionsState();
             setError(null);
           }
         }
@@ -751,10 +831,14 @@ export function HomeWorkspace() {
       setIsDragging(false);
       setDragOffsetPx(0);
     },
-    [activeTab]
+    [activeTab, clearSuggestionsState]
   );
 
   const baseTranslatePercent = activeTab === "word" ? 0 : -50;
+  const activeAnchorEl =
+    activeTab === "word"
+      ? wordSearchBoxRef.current
+      : contextWordBoxRef.current;
 
   return (
     <AppShell counts={counts}>
@@ -784,7 +868,10 @@ export function HomeWorkspace() {
             }}
             backLabel="Back to Home"
             onSelectRelated={(word) =>
-              void executeLookup(word, { lang: selectedWord.language })
+              void executeLookup(word, {
+                lang: selectedWord.language,
+                clearInputsOnSuccess: true,
+              })
             }
             onRefresh={(entry) =>
               void executeLookup(entry.word, {
@@ -857,12 +944,19 @@ export function HomeWorkspace() {
                     </p>
                   </div>
 
-                  {/* Upgraded Word Search Bar + Sleek Pill Language Selector */}
-                  <div
-                    ref={wordSearchBoxRef}
-                    className="relative mx-auto max-w-2xl"
-                  >
-                    <div className="search-shell flex flex-col gap-2 rounded-3xl p-2 sm:flex-row sm:items-center sm:p-2.5">
+                  {/* Upgraded Word Search Bar (Autofill-hardened) */}
+                  <div className="relative mx-auto max-w-2xl">
+                    <form
+                      ref={wordSearchBoxRef}
+                      autoComplete="off"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void executeLookup(query, {
+                          clearInputsOnSuccess: true,
+                        });
+                      }}
+                      className="search-shell flex flex-col gap-2 rounded-3xl p-2 sm:flex-row sm:items-center sm:p-2.5"
+                    >
                       <div className="relative flex flex-1 items-center">
                         <Search
                           className="pointer-events-none ml-3 h-5 w-5 shrink-0 text-ink-muted"
@@ -870,7 +964,9 @@ export function HomeWorkspace() {
                         />
                         <input
                           ref={inputRef}
-                          type="text"
+                          id="lexicon-query"
+                          name="lexicon-query"
+                          type="search"
                           role="combobox"
                           aria-expanded={
                             activeTab === "word" &&
@@ -880,13 +976,21 @@ export function HomeWorkspace() {
                           aria-controls="word-suggestions-listbox"
                           aria-autocomplete="list"
                           aria-label="Search dictionary word"
+                          autoComplete="off"
+                          autoCorrect="off"
+                          autoCapitalize="none"
+                          spellCheck={false}
+                          enterKeyHint="search"
+                          data-form-type="other"
+                          data-lpignore="true"
+                          data-1p-ignore="true"
                           value={query}
                           onFocus={() => {
-                            if (query.trim()) setDropdownOpen(true);
+                            if (query.trim().length >= 2) setDropdownOpen(true);
                           }}
                           onChange={(e) => {
                             setQuery(e.target.value);
-                            setDropdownOpen(true);
+                            setDropdownOpen(e.target.value.trim().length >= 2);
                             setError(null);
                           }}
                           onKeyDown={handleInputKeyDown}
@@ -898,9 +1002,7 @@ export function HomeWorkspace() {
                             type="button"
                             onClick={() => {
                               setQuery("");
-                              setSuggestions([]);
-                              setSpellingSuggestions([]);
-                              setDropdownOpen(false);
+                              clearSuggestionsState();
                               setError(null);
                               inputRef.current?.focus();
                             }}
@@ -918,8 +1020,7 @@ export function HomeWorkspace() {
 
                       <div className="flex items-center justify-end border-t border-hairline pt-2 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-2">
                         <button
-                          type="button"
-                          onClick={() => void executeLookup(query)}
+                          type="submit"
                           disabled={!query.trim() || searching}
                           className="btn-premium group inline-flex h-11 w-full shrink-0 items-center justify-center gap-2 rounded-2xl px-5 text-sm font-semibold tracking-wide sm:w-auto"
                         >
@@ -928,7 +1029,7 @@ export function HomeWorkspace() {
                           <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
                         </button>
                       </div>
-                    </div>
+                    </form>
 
                     {/* Sleek Segmented Pill Language Selector */}
                     <div
@@ -954,21 +1055,6 @@ export function HomeWorkspace() {
                         );
                       })}
                     </div>
-
-                    {activeTab === "word" &&
-                    dropdownOpen &&
-                    query.trim().length > 0 ? (
-                      <WordSuggestionsDropdown
-                        id="word-suggestions-listbox"
-                        options={dropdownOptions}
-                        activeIndex={activeIndex}
-                        loading={suggestLoading}
-                        spellingLoading={spellingLoading}
-                        language={language}
-                        onHoverIndex={setActiveIndex}
-                        onSelectOption={handleSelectDropdownOption}
-                      />
-                    ) : null}
 
                     {activeTab === "word" && error ? (
                       <div
@@ -1000,22 +1086,34 @@ export function HomeWorkspace() {
                     </p>
                   </div>
 
-                  {/* Two-Field Context Search Card */}
-                  <div
-                    ref={contextSearchBoxRef}
-                    className="relative mx-auto max-w-2xl"
-                  >
-                    <div className="search-shell space-y-3.5 rounded-3xl p-4 sm:p-5">
+                  {/* Two-Field Context Search Card (Autofill-hardened) */}
+                  <div className="relative mx-auto max-w-2xl">
+                    <form
+                      autoComplete="off"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        executeContextSubmit();
+                      }}
+                      className="search-shell space-y-3.5 rounded-3xl p-4 sm:p-5"
+                    >
                       <div>
                         <label
-                          htmlFor="context-sentence-input"
+                          htmlFor="lexicon-context-sentence"
                           className="mb-1.5 block text-[11px] font-semibold tracking-wider text-ink-muted uppercase"
                         >
                           Context
                         </label>
                         <textarea
-                          id="context-sentence-input"
+                          id="lexicon-context-sentence"
+                          name="lexicon-context-sentence"
                           rows={2}
+                          autoComplete="off"
+                          autoCorrect="off"
+                          autoCapitalize="none"
+                          spellCheck={false}
+                          data-form-type="other"
+                          data-lpignore="true"
+                          data-1p-ignore="true"
                           value={contextSentence}
                           onChange={(e) => {
                             setContextSentence(e.target.value);
@@ -1028,17 +1126,21 @@ export function HomeWorkspace() {
 
                       <div>
                         <label
-                          htmlFor="context-word-input"
+                          htmlFor="lexicon-context-word"
                           className="mb-1.5 block text-[11px] font-semibold tracking-wider text-ink-muted uppercase"
                         >
                           Word
                         </label>
                         <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-                          <div className="relative flex-1">
+                          <div
+                            ref={contextWordBoxRef}
+                            className="relative flex-1"
+                          >
                             <input
                               ref={contextWordInputRef}
-                              id="context-word-input"
-                              type="text"
+                              id="lexicon-context-word"
+                              name="lexicon-context-word"
+                              type="search"
                               role="combobox"
                               aria-expanded={
                                 activeTab === "context" &&
@@ -1047,13 +1149,25 @@ export function HomeWorkspace() {
                               }
                               aria-controls="context-word-suggestions-listbox"
                               aria-autocomplete="list"
+                              autoComplete="off"
+                              autoCorrect="off"
+                              autoCapitalize="none"
+                              spellCheck={false}
+                              enterKeyHint="search"
+                              data-form-type="other"
+                              data-lpignore="true"
+                              data-1p-ignore="true"
                               value={contextWord}
                               onFocus={() => {
-                                if (contextWord.trim()) setDropdownOpen(true);
+                                if (contextWord.trim().length >= 2) {
+                                  setDropdownOpen(true);
+                                }
                               }}
                               onChange={(e) => {
                                 setContextWord(e.target.value);
-                                setDropdownOpen(true);
+                                setDropdownOpen(
+                                  e.target.value.trim().length >= 2
+                                );
                                 setError(null);
                               }}
                               onKeyDown={handleInputKeyDown}
@@ -1065,9 +1179,7 @@ export function HomeWorkspace() {
                                 type="button"
                                 onClick={() => {
                                   setContextWord("");
-                                  setSuggestions([]);
-                                  setSpellingSuggestions([]);
-                                  setDropdownOpen(false);
+                                  clearSuggestionsState();
                                   contextWordInputRef.current?.focus();
                                 }}
                                 aria-label="Clear context word"
@@ -1079,8 +1191,7 @@ export function HomeWorkspace() {
                           </div>
 
                           <button
-                            type="button"
-                            onClick={executeContextSubmit}
+                            type="submit"
                             disabled={
                               !contextSentence.trim() ||
                               !contextWord.trim() ||
@@ -1094,7 +1205,7 @@ export function HomeWorkspace() {
                           </button>
                         </div>
                       </div>
-                    </div>
+                    </form>
 
                     {/* Sleek Segmented Pill Language Selector */}
                     <div
@@ -1121,21 +1232,6 @@ export function HomeWorkspace() {
                       })}
                     </div>
 
-                    {activeTab === "context" &&
-                    dropdownOpen &&
-                    contextWord.trim().length > 0 ? (
-                      <WordSuggestionsDropdown
-                        id="context-word-suggestions-listbox"
-                        options={dropdownOptions}
-                        activeIndex={activeIndex}
-                        loading={suggestLoading}
-                        spellingLoading={spellingLoading}
-                        language={language}
-                        onHoverIndex={setActiveIndex}
-                        onSelectOption={handleSelectDropdownOption}
-                      />
-                    ) : null}
-
                     {activeTab === "context" && error ? (
                       <div
                         role="alert"
@@ -1150,7 +1246,7 @@ export function HomeWorkspace() {
               </div>
             </div>
 
-            {/* Quick dictionary navigation cards (prefetched & instant!) */}
+            {/* Quick dictionary navigation cards */}
             <section className="mx-auto mt-7 grid max-w-2xl grid-cols-3 gap-2.5 sm:gap-3.5">
               {(["english", "hindi_urdu", "sanskrit"] as const).map((lang) => {
                 const meta = LANGUAGE_META[lang];
@@ -1268,6 +1364,7 @@ export function HomeWorkspace() {
                         onClick={() =>
                           void executeLookup(starter.word, {
                             lang: starter.language,
+                            clearInputsOnSuccess: true,
                           })
                         }
                         className="chip-interactive inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-3.5 text-xs font-medium text-ink"
@@ -1284,6 +1381,28 @@ export function HomeWorkspace() {
             </section>
           </div>
         )}
+
+        {/* Top-level Portal Suggestions Dropdown — ALWAYS floats above Recent Words & Bottom Bar */}
+        {!searching &&
+        !selectedWord &&
+        !isDragging &&
+        dropdownOpen &&
+        activeWordInput.trim().length >= 2 ? (
+          <WordSuggestionsDropdown
+            id={
+              activeTab === "word"
+                ? "word-suggestions-listbox"
+                : "context-word-suggestions-listbox"
+            }
+            anchorEl={activeAnchorEl}
+            options={dropdownOptions}
+            activeIndex={activeIndex}
+            loading={suggestLoading}
+            language={language}
+            onHoverIndex={setActiveIndex}
+            onSelectOption={handleSelectDropdownOption}
+          />
+        ) : null}
 
         {selectionMode ? (
           <SelectionToolbar

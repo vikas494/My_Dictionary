@@ -9,6 +9,7 @@ import { verifyCsrfOrigin } from "@/lib/csrf";
 import { escapeCsvCell, wordsToCsv } from "@/lib/export-utils";
 import { getLocalSpellingSuggestions, isCloseTypo } from "@/lib/fuzzy";
 import { SlidingWindowRateLimiter } from "@/lib/rate-limit";
+import { cleanSuggestionTerm } from "@/lib/spelling";
 import {
   RateLimitExceededError,
   searchWordDbFirst,
@@ -504,6 +505,17 @@ describe("DB-first caching & dictionary sorting", () => {
         contextSentence: "",
       }).success
     ).toBe(false);
+  });
+
+  it("filters web-search noise and non-Roman script from live autocomplete terms", () => {
+    expect(cleanSuggestionTerm("Home")).toBe("home");
+    expect(cleanSuggestionTerm("ephemeral")).toBe("ephemeral");
+    expect(cleanSuggestionTerm("sukoon meaning")).toBeNull();
+    expect(cleanSuggestionTerm("dharma in hindi")).toBeNull();
+    expect(cleanSuggestionTerm("khwahish lyrics")).toBeNull();
+    expect(cleanSuggestionTerm("titiksha wikipedia")).toBeNull();
+    expect(cleanSuggestionTerm("सुकून")).toBeNull();
+    expect(cleanSuggestionTerm("a very long web search query phrase")).toBeNull();
   });
 });
 

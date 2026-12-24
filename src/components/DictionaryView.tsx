@@ -324,10 +324,24 @@ export function DictionaryView({ language }: { language: Language }) {
 
           {/* In-dictionary search & sort controls */}
           <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-            <div className="search-shell relative flex-1 rounded-xl">
+            <form
+              autoComplete="off"
+              onSubmit={(e) => e.preventDefault()}
+              className="search-shell relative flex-1 rounded-xl"
+            >
               <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-ink-muted" />
               <input
-                type="text"
+                type="search"
+                id="lexicon-dictionary-filter"
+                name="lexicon-dictionary-filter"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                enterKeyHint="search"
+                data-form-type="other"
+                data-lpignore="true"
+                data-1p-ignore="true"
                 value={filterQuery}
                 onChange={(e) => setFilterQuery(e.target.value)}
                 placeholder={`Filter saved ${meta.shortLabel} words, meanings, or synonyms...`}
@@ -344,7 +358,7 @@ export function DictionaryView({ language }: { language: Language }) {
                   <X className="h-4 w-4" />
                 </button>
               ) : null}
-            </div>
+            </form>
 
             <div
               role="group"

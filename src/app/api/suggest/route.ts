@@ -1,7 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { requireAuth } from "@/lib/auth";
-import { getLocalSpellingSuggestions } from "@/lib/fuzzy";
-import { getAiSpellingSuggestions } from "@/lib/spelling";
+import { getFastWebSuggestions } from "@/lib/spelling";
 import { normalizeWord, suggestQuerySchema } from "@/lib/validation";
 import { getWordRepository } from "@/lib/word-repository";
 
@@ -15,8 +14,8 @@ export async function GET(request: NextRequest) {
   const parsed = suggestQuerySchema.safeParse({
     q: searchParams.get("q") ?? "",
     language: searchParams.get("language") ?? "auto",
-    limit: searchParams.get("limit") ?? 8,
-    spelling: searchParams.get("spelling") ?? "false",
+    limit: searchParams.get("limit") ?? 7,
+    spelling: searchParams.get("spelling") ?? "true",
   });
 
   if (!parsed.success) {
@@ -26,66 +25,55 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  if (!parsed.data.q) {
-    return NextResponse.json({ suggestions: [], spellingSuggestions: [] });
+  const normalizedQuery = normalizeWord(parsed.data.q);
+  if (!normalizedQuery) {
+    return NextResponse.json({
+      suggestions: [],
+      autocompleteSuggestions: [],
+      spellingSuggestions: [],
+    });
   }
 
   try {
     const repo = getWordRepository();
-    const suggestions = await repo.suggest(
-      parsed.data.q,
-      parsed.data.language,
-      parsed.data.limit
-    );
 
-    const normalizedQuery = normalizeWord(parsed.data.q);
-    const hasExactDbMatch = suggestions.some(
-      (s) => s.normalized_word === normalizedQuery
-    );
+    // Run DB saved-word lookup and fast web autocomplete/spell-correction in parallel!
+    const [dbSuggestions, webSuggestions] = await Promise.all([
+      repo.suggest(normalizedQuery, parsed.data.language, Math.min(4, parsed.data.limit)),
+      parsed.data.spelling && normalizedQuery.length >= 2
+        ? getFastWebSuggestions(normalizedQuery, parsed.data.language, 6)
+        : Promise.resolve([]),
+    ]);
 
-    let spellingSuggestions: string[] = [];
+    const savedSet = new Set(dbSuggestions.map((s) => s.normalized_word));
+    const autocompleteSuggestions: string[] = [];
+    const spellingSuggestions: string[] = [];
 
-    if (!hasExactDbMatch && normalizedQuery.length >= 3) {
-      const savedWords = new Set(suggestions.map((s) => s.normalized_word));
-
-      // Instant 0-API local fuzzy lexicon suggestions across English, Hindi/Urdu, and Sanskrit.
-      const localMatches = getLocalSpellingSuggestions(
-        normalizedQuery,
-        parsed.data.language,
-        5
-      ).filter((w) => w !== normalizedQuery && !savedWords.has(w));
-
-      spellingSuggestions = [...localMatches];
-
-      // Optional LRU-cached lightweight AI spelling correction call (only when explicitly requested after debounce).
-      if (parsed.data.spelling && spellingSuggestions.length < 5) {
-        const aiMatches = await getAiSpellingSuggestions(
-          normalizedQuery,
-          parsed.data.language,
-          5
-        );
-        const existing = new Set([normalizedQuery, ...savedWords, ...spellingSuggestions]);
-        for (const word of aiMatches) {
-          if (!existing.has(word) && spellingSuggestions.length < 5) {
-            existing.add(word);
-            spellingSuggestions.push(word);
-          }
-        }
+    for (const item of webSuggestions) {
+      if (item.word === normalizedQuery || savedSet.has(item.word)) continue;
+      if (item.kind === "autocomplete") {
+        autocompleteSuggestions.push(item.word);
+      } else {
+        spellingSuggestions.push(item.word);
       }
     }
 
     return NextResponse.json(
-      { suggestions, spellingSuggestions },
+      {
+        suggestions: dbSuggestions,
+        autocompleteSuggestions: autocompleteSuggestions.slice(0, 4),
+        spellingSuggestions: spellingSuggestions.slice(0, 4),
+      },
       {
         headers: {
-          "Cache-Control": "private, no-store",
+          "Cache-Control": "private, max-age=30",
         },
       }
     );
   } catch (error) {
     console.error("Suggest error:", error);
     return NextResponse.json(
-      { error: "Unable to query saved suggestions right now." },
+      { error: "Unable to query suggestions right now." },
       { status: 500 }
     );
   }

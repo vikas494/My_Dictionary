@@ -75,6 +75,15 @@ html {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* Hide browser-native clear 'X' on type="search" since we render our own custom button */
+input[type="search"]::-webkit-search-decoration,
+input[type="search"]::-webkit-search-cancel-button,
+input[type="search"]::-webkit-search-results-button,
+input[type="search"]::-webkit-search-results-decoration {
+  display: none;
+  -webkit-appearance: none;
+}
+
 body {
   min-height: 100dvh;
   background-color: var(--bg);
