@@ -129,6 +129,12 @@ export const spellSuggestRateLimiter = new SlidingWindowRateLimiter({
   windowMs: 60 * 1000,
 });
 
+// Quiz AI generation & evaluation rate limit (25 calls/min).
+export const quizAiRateLimiter = new SlidingWindowRateLimiter({
+  maxRequests: 25,
+  windowMs: 60 * 1000,
+});
+
 export function getClientIp(request: Request): string {
   const forwarded = request.headers.get("x-forwarded-for");
   if (forwarded) {

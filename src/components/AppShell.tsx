@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   BookA,
+  Brain,
   ChevronRight,
   Download,
   Feather,
@@ -17,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { useTheme } from "@/components/ThemeProvider";
+import { useLexiconCache } from "@/components/LexiconCacheProvider";
 import type { Language } from "@/lib/types";
 
 export interface LanguageCounts {
@@ -85,8 +87,11 @@ export function AppShell({
 }) {
   const pathname = usePathname();
   const { theme, toggleTheme } = useTheme();
+  const { quizStats } = useLexiconCache();
   const [menuOpen, setMenuOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const dueCount = quizStats?.masteryBreakdown.dueToday ?? 0;
+  const isQuizActive = pathname === "/quiz";
 
   useEffect(() => {
     setMenuOpen(false);
@@ -268,6 +273,57 @@ export function AppShell({
                 }`}
               >
                 {counts.total}
+              </span>
+            </Link>
+
+            {/* Adaptive Quiz Card */}
+            <Link
+              href="/quiz"
+              prefetch={true}
+              onClick={() => setMenuOpen(false)}
+              className={`group relative mt-2.5 flex min-h-[56px] items-center justify-between overflow-hidden rounded-2xl border px-3.5 py-2.5 transition-all duration-200 active:scale-[0.985] ${
+                isQuizActive
+                  ? "border-violet-400/45 bg-violet-50/90 shadow-xs dark:border-violet-500/40 dark:bg-violet-950/35"
+                  : "border-hairline bg-[var(--bg-elevated)] hover:border-violet-300/70 hover:-translate-y-[1px] hover:shadow-xs dark:hover:border-violet-700/60"
+              }`}
+            >
+              {isQuizActive ? (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-y-2.5 left-0 w-1 rounded-r-full bg-violet-500"
+                />
+              ) : null}
+
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-violet-200 bg-violet-50 text-violet-700 shadow-[inset_0_1px_0_rgba(255,255,255,0.5)] transition-transform duration-200 group-hover:scale-105 dark:border-violet-800/60 dark:bg-violet-950/50 dark:text-violet-300">
+                  <Brain className="h-[18px] w-[18px]" strokeWidth={1.95} />
+                </span>
+                <span className="min-w-0">
+                  <span
+                    className={`block text-sm leading-tight ${
+                      isQuizActive ? "font-semibold text-ink" : "font-medium text-ink"
+                    }`}
+                  >
+                    Quiz
+                  </span>
+                  <span className="mt-0.5 block text-[11px] text-ink-muted truncate">
+                    Voice &amp; written coach
+                  </span>
+                </span>
+              </span>
+
+              <span className="flex shrink-0 items-center gap-1">
+                {dueCount > 0 ? (
+                  <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/45 dark:text-emerald-300">
+                    {dueCount} due
+                  </span>
+                ) : (quizStats?.totalQuizzes ?? 0) > 0 ? (
+                  <span className="inline-flex min-w-[28px] items-center justify-center rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-700 dark:border-violet-800/60 dark:bg-violet-950/45 dark:text-violet-300">
+                    {quizStats?.totalQuizzes}
+                  </span>
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 text-ink-muted opacity-0 -translate-x-1 transition-all duration-200 group-hover:translate-x-0 group-hover:opacity-70" />
+                )}
               </span>
             </Link>
           </div>

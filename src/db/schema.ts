@@ -5,6 +5,8 @@ import {
   text,
   jsonb,
   integer,
+  real,
+  boolean,
   timestamp,
   uniqueIndex,
   index,
@@ -68,3 +70,77 @@ export const words = pgTable(
 
 export type WordRow = typeof words.$inferSelect;
 export type InsertWordRow = typeof words.$inferInsert;
+
+export const wordMastery = pgTable(
+  "word_mastery",
+  {
+    wordId: uuid("word_id")
+      .primaryKey()
+      .references(() => words.id, { onDelete: "cascade" }),
+    masteryScore: integer("mastery_score").default(0).notNull(),
+    easeFactor: real("ease_factor").default(2.5).notNull(),
+    intervalDays: integer("interval_days").default(0).notNull(),
+    streak: integer("streak").default(0).notNull(),
+    timesTested: integer("times_tested").default(0).notNull(),
+    timesCorrect: integer("times_correct").default(0).notNull(),
+    weakAreas: jsonb("weak_areas").$type<string[]>().default([]).notNull(),
+    lastTestedAt: timestamp("last_tested_at", { withTimezone: true }),
+    nextReviewAt: timestamp("next_review_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("word_mastery_next_review_idx").on(table.nextReviewAt),
+    index("word_mastery_score_idx").on(table.masteryScore),
+  ]
+);
+
+export const quizSessions = pgTable(
+  "quiz_sessions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    mode: text("mode").notNull(),
+    languageFilter: text("language_filter").notNull(),
+    totalQuestions: integer("total_questions").notNull(),
+    correctCount: integer("correct_count").notNull(),
+    scorePercent: integer("score_percent").notNull(),
+    durationSec: integer("duration_sec").notNull(),
+    summaryNote: text("summary_note").default("").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("quiz_sessions_created_at_idx").on(sql`${table.createdAt} DESC`),
+  ]
+);
+
+export const quizAttempts = pgTable(
+  "quiz_attempts",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    sessionId: uuid("session_id")
+      .notNull()
+      .references(() => quizSessions.id, { onDelete: "cascade" }),
+    wordId: uuid("word_id")
+      .notNull()
+      .references(() => words.id, { onDelete: "cascade" }),
+    questionType: text("question_type").notNull(),
+    questionText: text("question_text").notNull(),
+    userAnswer: text("user_answer").notNull(),
+    score: integer("score").notNull(),
+    isCorrect: boolean("is_correct").notNull(),
+    aiFeedback: text("ai_feedback").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("quiz_attempts_session_idx").on(table.sessionId),
+    index("quiz_attempts_word_idx").on(table.wordId),
+  ]
+);
+
+export type WordMasteryRow = typeof wordMastery.$inferSelect;
+export type QuizSessionRow = typeof quizSessions.$inferSelect;
+export type QuizAttemptRow = typeof quizAttempts.$inferSelect;

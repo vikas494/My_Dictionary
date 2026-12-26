@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { LANGUAGES, type Language, type WordEntry } from "@/lib/types";
+import type { QuizStatsPayload } from "@/lib/quiz-types";
 
 export interface LanguageCounts {
   english: number;
@@ -30,12 +31,15 @@ interface LexiconCacheContextValue {
   counts: LanguageCounts;
   recentWords: WordEntry[] | null;
   recentLoading: boolean;
+  quizStats: QuizStatsPayload | null;
+  quizStatsLoading: boolean;
   dbWarning: string | null;
   getDictionaryWords: (lang: Language) => WordEntry[] | null;
   isDictionaryLoading: (lang: Language) => boolean;
   refreshCounts: (force?: boolean) => Promise<void>;
   refreshRecent: (force?: boolean) => Promise<void>;
   refreshDictionary: (lang: Language, force?: boolean) => Promise<void>;
+  refreshQuizStats: (force?: boolean) => Promise<void>;
   upsertWord: (entry: WordEntry, previousLanguage?: Language) => void;
   removeWords: (ids: string[]) => void;
   startBackgroundPrefetch: () => void;
@@ -51,6 +55,8 @@ export function LexiconCacheProvider({
   const [counts, setCounts] = useState<LanguageCounts>(EMPTY_COUNTS);
   const [recentWords, setRecentWords] = useState<WordEntry[] | null>(null);
   const [recentLoading, setRecentLoading] = useState(false);
+  const [quizStats, setQuizStats] = useState<QuizStatsPayload | null>(null);
+  const [quizStatsLoading, setQuizStatsLoading] = useState(false);
   const [dbWarning, setDbWarning] = useState<string | null>(null);
   const [byLanguage, setByLanguage] = useState<
     Partial<Record<Language, WordEntry[]>>
@@ -59,6 +65,7 @@ export function LexiconCacheProvider({
 
   const countsFetchedAt = useRef(0);
   const recentFetchedAt = useRef(0);
+  const quizFetchedAt = useRef(0);
   const langFetchedAt = useRef<Partial<Record<Language, number>>>({});
   const inFlight = useRef<Set<string>>(new Set());
   const prefetchedRef = useRef(false);
@@ -286,12 +293,36 @@ export function LexiconCacheProvider({
     [recomputeCountsFromLists, refreshCounts]
   );
 
+  const refreshQuizStats = useCallback(async (force = false) => {
+    const now = Date.now();
+    if (!force && quizStats !== null && now - quizFetchedAt.current < STALE_MS) {
+      return;
+    }
+    if (inFlight.current.has("quizStats")) return;
+    inFlight.current.add("quizStats");
+    if (quizStats === null) setQuizStatsLoading(true);
+
+    try {
+      const res = await fetch("/api/quiz/stats", { cache: "no-store" });
+      if (res.status === 401 || !res.ok) return;
+      const data = (await res.json()) as QuizStatsPayload;
+      setQuizStats(data);
+      quizFetchedAt.current = Date.now();
+    } catch {
+      // Non-blocking
+    } finally {
+      inFlight.current.delete("quizStats");
+      setQuizStatsLoading(false);
+    }
+  }, [quizStats]);
+
   const startBackgroundPrefetch = useCallback(() => {
     if (prefetchedRef.current) return;
     prefetchedRef.current = true;
 
     const run = () => {
       void refreshRecent();
+      void refreshQuizStats();
       for (const lang of LANGUAGES) {
         void refreshDictionary(lang);
       }
@@ -306,7 +337,7 @@ export function LexiconCacheProvider({
     } else {
       setTimeout(run, 180);
     }
-  }, [refreshDictionary, refreshRecent]);
+  }, [refreshDictionary, refreshQuizStats, refreshRecent]);
 
   // Reset fetch guard cleanly if tab regains focus after being stale.
   useEffect(() => {
@@ -336,12 +367,15 @@ export function LexiconCacheProvider({
         counts,
         recentWords,
         recentLoading,
+        quizStats,
+        quizStatsLoading,
         dbWarning,
         getDictionaryWords,
         isDictionaryLoading,
         refreshCounts,
         refreshRecent,
         refreshDictionary,
+        refreshQuizStats,
         upsertWord,
         removeWords,
         startBackgroundPrefetch,
