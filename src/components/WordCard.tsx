@@ -5,15 +5,24 @@ import {
   ArrowLeft,
   Check,
   Clock,
+  GitMerge,
   MessageSquareQuote,
+  Pencil,
   RefreshCw,
   Sparkles,
+  SpellCheck,
   Trash2,
   Volume2,
   Zap,
 } from "lucide-react";
+import { EditWordModal } from "@/components/EditWordModal";
 import { LanguageBadge } from "@/components/LanguageBadge";
-import { LANGUAGE_META, type LookupSource, type WordEntry } from "@/lib/types";
+import {
+  LANGUAGE_META,
+  type Language,
+  type LookupSource,
+  type WordEntry,
+} from "@/lib/types";
 
 function formatRelativeDate(iso: string): string {
   const timestamp = Date.parse(iso);
@@ -38,6 +47,8 @@ export function WordCard({
   source,
   onSelectRelated,
   onRefresh,
+  onWordUpdated,
+  onWordMerged,
   onDelete,
   onBack,
   backLabel,
@@ -47,6 +58,12 @@ export function WordCard({
   source?: LookupSource;
   onSelectRelated: (word: string) => void;
   onRefresh?: (entry: WordEntry) => void;
+  onWordUpdated?: (
+    updated: WordEntry,
+    source: LookupSource,
+    previousLanguage: Language
+  ) => void;
+  onWordMerged?: (mergedWord: WordEntry, removedId: string) => void;
   onDelete?: (entry: WordEntry) => Promise<void>;
   onBack?: () => void;
   backLabel?: string;
@@ -57,6 +74,10 @@ export function WordCard({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [copiedWord, setCopiedWord] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [renameConflictId, setRenameConflictId] = useState<string | null>(null);
+  const [renameError, setRenameError] = useState<string | null>(null);
 
   useEffect(() => {
     setSpeechSupported(
@@ -71,7 +92,87 @@ export function WordCard({
 
   useEffect(() => {
     setConfirmDelete(false);
+    setRenameConflictId(null);
+    setRenameError(null);
   }, [entry.id]);
+
+  const suggestedCorrection =
+    entry.suggested_correction &&
+    entry.suggested_correction.trim().toLowerCase() !==
+      entry.normalized_word.trim().toLowerCase()
+      ? entry.suggested_correction.trim()
+      : null;
+
+  async function handleOneTapRename() {
+    if (!suggestedCorrection || renaming) return;
+    setRenaming(true);
+    setRenameError(null);
+    setRenameConflictId(null);
+
+    try {
+      const res = await fetch(`/api/words/${encodeURIComponent(entry.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          word: suggestedCorrection,
+          language: entry.language,
+          contextSentence: entry.context_sentence,
+          refetchAi: false,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        word?: WordEntry;
+        source?: LookupSource;
+        conflict?: boolean;
+        existingWordId?: string;
+        error?: string;
+      };
+      if (res.status === 409 && data.conflict && data.existingWordId) {
+        setRenameConflictId(data.existingWordId);
+        return;
+      }
+      if (!res.ok || !data.word) {
+        setRenameError(data.error ?? "Unable to rename word right now.");
+        return;
+      }
+      onWordUpdated?.(data.word, data.source ?? "cache", entry.language);
+    } catch {
+      setRenameError("Network error while renaming word.");
+    } finally {
+      setRenaming(false);
+    }
+  }
+
+  async function handleOneTapMerge() {
+    if (!renameConflictId || renaming) return;
+    setRenaming(true);
+    setRenameError(null);
+    try {
+      const res = await fetch("/api/words/merge", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sourceId: entry.id,
+          targetId: renameConflictId,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        mergedWord?: WordEntry;
+        removedId?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.mergedWord) {
+        setRenameError(data.error ?? "Unable to merge entries.");
+        return;
+      }
+      setRenameConflictId(null);
+      onWordMerged?.(data.mergedWord, data.removedId ?? entry.id);
+    } catch {
+      setRenameError("Network error while merging entries.");
+    } finally {
+      setRenaming(false);
+    }
+  }
 
   function handleSpeak() {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) {
@@ -185,6 +286,19 @@ export function WordCard({
         </div>
 
         <div className="flex items-center gap-1.5">
+          {onWordUpdated ? (
+            <button
+              type="button"
+              onClick={() => setEditOpen(true)}
+              aria-label="Edit word"
+              title="Edit word, language, or context"
+              className="btn-glass inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-3 text-xs font-medium text-ink-secondary hover:text-ink"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Edit</span>
+            </button>
+          ) : null}
+
           {onRefresh ? (
             <button
               type="button"
@@ -241,6 +355,53 @@ export function WordCard({
 
       {/* Headword & Pronunciation */}
       <div className="mt-5">
+        {/* Proactive 1-Tap "Did you mean...?" Rename Chip */}
+        {suggestedCorrection && onWordUpdated ? (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-200/80 bg-indigo-50/75 px-3.5 py-2.5 text-xs dark:border-indigo-900/55 dark:bg-indigo-950/35">
+            <span className="flex items-center gap-2 text-ink-secondary">
+              <SpellCheck className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+              <span>
+                Saved as{" "}
+                <strong className="font-medium text-ink">
+                  &ldquo;{entry.word}&rdquo;
+                </strong>{" "}
+                · Update to{" "}
+                <strong className="font-semibold text-[var(--accent)]">
+                  &ldquo;{suggestedCorrection}&rdquo;
+                </strong>
+                ?
+              </span>
+            </span>
+
+            {renameConflictId ? (
+              <button
+                type="button"
+                onClick={() => void handleOneTapMerge()}
+                disabled={renaming}
+                className="btn-premium inline-flex min-h-[32px] items-center gap-1.5 rounded-full px-3 text-[11px] font-semibold"
+              >
+                <GitMerge className="h-3 w-3" />
+                {renaming ? "Merging..." : "Merge & remove typo"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleOneTapRename()}
+                disabled={renaming}
+                className="btn-premium inline-flex min-h-[32px] items-center gap-1 rounded-full px-3 text-[11px] font-semibold"
+              >
+                {renaming ? "Updating..." : "Rename"}
+              </button>
+            )}
+          </div>
+        ) : null}
+
+        {renameError ? (
+          <p className="mb-3 text-xs text-red-600 dark:text-red-400">
+            {renameError}
+          </p>
+        ) : null}
+
         <div className="flex flex-wrap items-baseline gap-3">
           <button
             type="button"
@@ -491,6 +652,19 @@ export function WordCard({
           {entry.search_count === 1 ? "time" : "times"}
         </span>
       </footer>
+
+      {editOpen && onWordUpdated ? (
+        <EditWordModal
+          entry={entry}
+          onClose={() => setEditOpen(false)}
+          onSaved={(updated, updatedSource, prevLang) => {
+            onWordUpdated(updated, updatedSource, prevLang);
+          }}
+          onMerged={(mergedWord, removedId) => {
+            onWordMerged?.(mergedWord, removedId);
+          }}
+        />
+      ) : null}
     </article>
   );
 }

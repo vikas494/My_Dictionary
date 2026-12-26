@@ -10,8 +10,10 @@ import { GET as countsGet } from "@/app/api/words/counts/route";
 import {
   DELETE as wordDelete,
   GET as wordGet,
+  PATCH as wordPatch,
 } from "@/app/api/words/[id]/route";
 import { POST as bulkDeletePost } from "@/app/api/words/bulk-delete/route";
+import { POST as mergePost } from "@/app/api/words/merge/route";
 import { AUTH_SESSION_COOKIE, createSessionToken, hashPassword } from "@/lib/auth";
 
 const TEST_PASSWORD = "lexicon-test-password-123";
@@ -87,6 +89,36 @@ describe("API route auth guards & login flow", () => {
       })
     );
     expect(bulkRes.status).toBe(401);
+
+    const patchRes = await wordPatch(
+      new NextRequest(`http://localhost:3000/api/words/${TEST_UUID}`, {
+        method: "PATCH",
+        headers: {
+          "content-type": "application/json",
+          host: "localhost:3000",
+          origin: "http://localhost:3000",
+        },
+        body: JSON.stringify({ word: "ijtema", language: "hindi_urdu" }),
+      }),
+      { params: Promise.resolve({ id: TEST_UUID }) }
+    );
+    expect(patchRes.status).toBe(401);
+
+    const mergeRes = await mergePost(
+      new NextRequest("http://localhost:3000/api/words/merge", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          host: "localhost:3000",
+          origin: "http://localhost:3000",
+        },
+        body: JSON.stringify({
+          sourceId: TEST_UUID,
+          targetId: "00000000-0000-4000-8000-000000000002",
+        }),
+      })
+    );
+    expect(mergeRes.status).toBe(401);
   });
 
   it("reports authenticated=false before login and true with a valid session cookie", async () => {

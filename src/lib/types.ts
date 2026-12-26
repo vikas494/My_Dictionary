@@ -34,6 +34,7 @@ export interface WordEntry {
   synonyms: string[];
   antonyms: string[];
   examples: ExampleSentence[];
+  suggested_correction?: string | null;
   search_count: number;
   created_at: string;
   last_searched_at: string;
@@ -65,6 +66,7 @@ export interface NewWordInput {
   synonyms: string[];
   antonyms: string[];
   examples: ExampleSentence[];
+  suggested_correction?: string | null;
 }
 
 export interface SearchResponsePayload {

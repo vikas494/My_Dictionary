@@ -43,6 +43,7 @@ export const words = pgTable(
     synonyms: jsonb("synonyms").$type<string[]>().notNull(),
     antonyms: jsonb("antonyms").$type<string[]>().notNull(),
     examples: jsonb("examples").$type<ExampleSentence[]>().notNull(),
+    suggestedCorrection: text("suggested_correction"),
     searchCount: integer("search_count").default(1).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()

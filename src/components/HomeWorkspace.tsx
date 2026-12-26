@@ -158,6 +158,65 @@ export function HomeWorkspace() {
   const clientSuggestCacheRef = useRef<Map<string, SuggestCacheValue>>(
     new Map()
   );
+  const pushedHistoryRef = useRef(false);
+  const savedScrollYRef = useRef(0);
+  const wordOriginTabRef = useRef<HomeTab>("word");
+
+  // True Back navigation: sync phone/browser hardware Back with Home Word/Context tabs
+  useEffect(() => {
+    function handlePopState(e: PopStateEvent) {
+      const state = e.state as {
+        lexiconView?: string;
+        originTab?: HomeTab;
+      } | null;
+      if (!state || state.lexiconView !== "word") {
+        pushedHistoryRef.current = false;
+        setSelectedWord(null);
+        setLookupSource(undefined);
+        setError(null);
+        setActiveTab(state?.originTab ?? wordOriginTabRef.current);
+        const y = savedScrollYRef.current;
+        requestAnimationFrame(() => window.scrollTo(0, y));
+      }
+    }
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  const openWordWithHistory = useCallback(
+    (entry: WordEntry, source: LookupSource, originTab: HomeTab) => {
+      savedScrollYRef.current = window.scrollY;
+      wordOriginTabRef.current = originTab;
+      if (!pushedHistoryRef.current) {
+        const url = `/?word=${encodeURIComponent(entry.id)}&tab=${originTab}`;
+        window.history.pushState(
+          {
+            lexiconView: "word",
+            wordId: entry.id,
+            originTab,
+            scrollY: window.scrollY,
+          },
+          "",
+          url
+        );
+        pushedHistoryRef.current = true;
+      }
+      setSelectedWord(entry);
+      setLookupSource(source);
+    },
+    []
+  );
+
+  const handleBackFromWord = useCallback(() => {
+    if (pushedHistoryRef.current) {
+      window.history.back();
+    } else {
+      setSelectedWord(null);
+      setLookupSource(undefined);
+      setError(null);
+      setActiveTab(wordOriginTabRef.current);
+    }
+  }, []);
 
   // Hydrate immediately from RAM cache + kick off quiet idle prefetch for all 3 dictionaries
   useEffect(() => {
@@ -503,8 +562,11 @@ export function HomeWorkspace() {
           clientSuggestCacheRef.current.clear();
         }
 
-        setSelectedWord(data.word);
-        setLookupSource(data.source);
+        openWordWithHistory(
+          data.word,
+          data.source ?? "ai",
+          cleanContext ? "context" : activeTab
+        );
         upsertWord(data.word);
       } catch {
         setError("Network error while looking up word. Please try again.");
@@ -514,7 +576,7 @@ export function HomeWorkspace() {
         setSearchingTerm("");
       }
     },
-    [blurActiveField, clearSuggestionsState, language, upsertWord]
+    [activeTab, blurActiveField, clearSuggestionsState, language, openWordWithHistory, upsertWord]
   );
 
   const executeContextSubmit = useCallback(() => {
@@ -547,8 +609,7 @@ export function HomeWorkspace() {
       setContextWord("");
 
       if (fallbackEntry) {
-        setSelectedWord(fallbackEntry);
-        setLookupSource("cache");
+        openWordWithHistory(fallbackEntry, "cache", activeTab);
         void fetch("/api/search", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -580,8 +641,7 @@ export function HomeWorkspace() {
           setError(data.error ?? "Unable to open saved word.");
           return;
         }
-        setSelectedWord(data.word);
-        setLookupSource("cache");
+        openWordWithHistory(data.word, "cache", activeTab);
         upsertWord(data.word);
       } catch {
         setError("Unable to open saved word right now.");
@@ -589,7 +649,7 @@ export function HomeWorkspace() {
         setSearching(false);
       }
     },
-    [blurActiveField, clearSuggestionsState, upsertWord]
+    [activeTab, blurActiveField, clearSuggestionsState, openWordWithHistory, upsertWord]
   );
 
   const handleSelectDropdownOption = useCallback(
@@ -661,6 +721,10 @@ export function HomeWorkspace() {
     setBulkDeleting(true);
     setError(null);
     const ids = Array.from(selectedIds);
+    // Optimistically remove from UI & cache immediately
+    clientSuggestCacheRef.current.clear();
+    removeWords(ids);
+    exitSelection();
     try {
       const res = await fetch("/api/words/bulk-delete", {
         method: "POST",
@@ -670,17 +734,15 @@ export function HomeWorkspace() {
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         setError(data.error ?? "Failed to delete selected words.");
-        return;
+        void refreshRecent(true);
       }
-      clientSuggestCacheRef.current.clear();
-      removeWords(ids);
-      exitSelection();
     } catch {
       setError("Network error while deleting selected words.");
+      void refreshRecent(true);
     } finally {
       setBulkDeleting(false);
     }
-  }, [bulkDeleting, exitSelection, removeWords, selectedIds]);
+  }, [bulkDeleting, exitSelection, refreshRecent, removeWords, selectedIds]);
 
   function handleInputKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
     if (!dropdownOpen && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
@@ -861,12 +923,8 @@ export function HomeWorkspace() {
             entry={selectedWord}
             source={lookupSource}
             refreshing={refreshing}
-            onBack={() => {
-              setSelectedWord(null);
-              setLookupSource(undefined);
-              setError(null);
-            }}
-            backLabel="Back to Home"
+            onBack={handleBackFromWord}
+            backLabel={wordOriginTabRef.current === "context" ? "Context" : "Home"}
             onSelectRelated={(word) =>
               void executeLookup(word, {
                 lang: selectedWord.language,
@@ -880,6 +938,19 @@ export function HomeWorkspace() {
                 contextSentence: entry.context_sentence,
               })
             }
+            onWordUpdated={(updated, updatedSource, prevLang) => {
+              setSelectedWord(updated);
+              setLookupSource(updatedSource);
+              clientSuggestCacheRef.current.clear();
+              upsertWord(updated, prevLang);
+            }}
+            onWordMerged={(mergedWord, removedId) => {
+              clientSuggestCacheRef.current.clear();
+              removeWords([removedId]);
+              upsertWord(mergedWord);
+              setSelectedWord(mergedWord);
+              setLookupSource("cache");
+            }}
             onDelete={handleDeleteWord}
           />
         ) : (
@@ -1430,6 +1501,10 @@ export function HomeWorkspace() {
           if (selectedWord) {
             setSelectedWord(null);
             setLookupSource(undefined);
+            if (pushedHistoryRef.current) {
+              pushedHistoryRef.current = false;
+              window.history.replaceState({ originTab: tab }, "", "/");
+            }
           }
           switchTab(tab);
         }}

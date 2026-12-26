@@ -20,8 +20,10 @@ import {
   bulkDeleteSchema,
   containsNonRomanScript,
   contextSentenceSchema,
+  mergeWordsSchema,
   normalizeWord,
   searchRequestSchema,
+  updateWordSchema,
   verifyEnglishScriptOnly,
   wordsQuerySchema,
 } from "@/lib/validation";
@@ -516,6 +518,56 @@ describe("DB-first caching & dictionary sorting", () => {
     expect(cleanSuggestionTerm("titiksha wikipedia")).toBeNull();
     expect(cleanSuggestionTerm("सुकून")).toBeNull();
     expect(cleanSuggestionTerm("a very long web search query phrase")).toBeNull();
+  });
+
+  it("supports smart word editing, conflict detection, language reassignment, and merging", async () => {
+    const repo = new InMemoryWordRepository();
+    const typo = await repo.upsertWord(
+      makeWordInput({
+        word: "istema",
+        language: "english",
+        suggested_correction: "ijtema",
+      })
+    );
+    const existingCorrect = await repo.upsertWord(
+      makeWordInput({ word: "ijtema", language: "hindi_urdu" })
+    );
+
+    // Validation rules
+    expect(
+      updateWordSchema.safeParse({
+        word: "ijtema",
+        language: "hindi_urdu",
+        contextSentence: null,
+        refetchAi: false,
+      }).success
+    ).toBe(true);
+    expect(
+      mergeWordsSchema.safeParse({ sourceId: typo.id, targetId: typo.id }).success
+    ).toBe(false);
+
+    // Conflict detection when target (word, language, context) already exists
+    const conflict = await repo.findConflict("ijtema", "hindi_urdu", "", typo.id);
+    expect(conflict?.id).toBe(existingCorrect.id);
+
+    // Reassigning to a non-conflicting dictionary succeeds and clears suggested_correction
+    const renamed = await repo.updateWord(typo.id, {
+      word: "Ijtema",
+      normalized_word: "ijtema",
+      language: "sanskrit",
+      context_sentence: null,
+      normalized_context: "",
+      suggested_correction: null,
+    });
+    expect(renamed?.word).toBe("Ijtema");
+    expect(renamed?.language).toBe("sanskrit");
+    expect(renamed?.suggested_correction).toBeNull();
+
+    // Merging removes the misspelled source row and bumps target search_count
+    const merged = await repo.mergeWords(typo.id, existingCorrect.id);
+    expect(merged?.id).toBe(existingCorrect.id);
+    expect(merged?.search_count).toBe(2);
+    expect(await repo.getById(typo.id)).toBeNull();
   });
 });
 

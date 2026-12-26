@@ -36,7 +36,7 @@ interface LexiconCacheContextValue {
   refreshCounts: (force?: boolean) => Promise<void>;
   refreshRecent: (force?: boolean) => Promise<void>;
   refreshDictionary: (lang: Language, force?: boolean) => Promise<void>;
-  upsertWord: (entry: WordEntry) => void;
+  upsertWord: (entry: WordEntry, previousLanguage?: Language) => void;
   removeWords: (ids: string[]) => void;
   startBackgroundPrefetch: () => void;
 }
@@ -206,7 +206,7 @@ export function LexiconCacheProvider({
   );
 
   const upsertWord = useCallback(
-    (entry: WordEntry) => {
+    (entry: WordEntry, previousLanguage?: Language) => {
       setRecentWords((prev) => {
         const base = prev ?? [];
         const rest = base.filter((item) => item.id !== entry.id);
@@ -214,26 +214,48 @@ export function LexiconCacheProvider({
       });
 
       setByLanguage((prev) => {
-        const existingList = prev[entry.language];
-        if (!existingList) {
-          // Force refresh next time that dictionary opens.
-          langFetchedAt.current[entry.language] = 0;
-          return prev;
+        const next: Partial<Record<Language, WordEntry[]>> = { ...prev };
+
+        // If the word was moved to a different language dictionary, remove it from the old list.
+        if (previousLanguage && previousLanguage !== entry.language) {
+          const oldList = prev[previousLanguage];
+          if (oldList) {
+            next[previousLanguage] = oldList.filter((w) => w.id !== entry.id);
+          }
         }
-        const hadEntry = existingList.some((w) => w.id === entry.id);
-        const updatedList = hadEntry
-          ? existingList.map((w) => (w.id === entry.id ? entry : w))
-          : [...existingList, entry].sort((a, b) =>
-              a.normalized_word.localeCompare(b.normalized_word)
-            );
-        const next = { ...prev, [entry.language]: updatedList };
-        if (!hadEntry) {
+
+        const existingList = next[entry.language];
+        if (!existingList) {
+          langFetchedAt.current[entry.language] = 0;
+        } else {
+          const hadEntry = existingList.some((w) => w.id === entry.id);
+          next[entry.language] = hadEntry
+            ? existingList
+                .map((w) => (w.id === entry.id ? entry : w))
+                .sort((a, b) =>
+                  a.normalized_word.localeCompare(b.normalized_word)
+                )
+            : [...existingList, entry].sort((a, b) =>
+                a.normalized_word.localeCompare(b.normalized_word)
+              );
+
+          if (!hadEntry && (!previousLanguage || previousLanguage === entry.language)) {
+            setCounts((c) => ({
+              ...c,
+              [entry.language]: c[entry.language] + 1,
+              total: c.total + 1,
+            }));
+          }
+        }
+
+        if (previousLanguage && previousLanguage !== entry.language) {
           setCounts((c) => ({
             ...c,
+            [previousLanguage]: Math.max(0, c[previousLanguage] - 1),
             [entry.language]: c[entry.language] + 1,
-            total: c.total + 1,
           }));
         }
+
         return next;
       });
     },

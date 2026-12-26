@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Download,
@@ -60,12 +60,64 @@ export function DictionaryView({ language }: { language: Language }) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [selectionMode, setSelectionMode] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
+  const pushedHistoryRef = useRef(false);
+  const savedScrollYRef = useRef(0);
 
   // Instant cache display + silent background revalidation & prefetch
   useEffect(() => {
     void refreshDictionary(language);
     startBackgroundPrefetch();
   }, [language, refreshDictionary, startBackgroundPrefetch]);
+
+  // True Back navigation: sync phone/browser hardware Back with word detail view
+  useEffect(() => {
+    function handlePopState(e: PopStateEvent) {
+      const state = e.state as { lexiconView?: string; scrollY?: number } | null;
+      if (!state || state.lexiconView !== "word") {
+        pushedHistoryRef.current = false;
+        setSelectedWord(null);
+        setLookupSource(undefined);
+        setError(null);
+        const y = savedScrollYRef.current;
+        requestAnimationFrame(() => window.scrollTo(0, y));
+      }
+    }
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  const openWordWithHistory = useCallback(
+    (entry: WordEntry, source: LookupSource) => {
+      savedScrollYRef.current = window.scrollY;
+      if (!pushedHistoryRef.current) {
+        const url = `/dictionary/${meta.slug}?word=${encodeURIComponent(entry.id)}`;
+        window.history.pushState(
+          {
+            lexiconView: "word",
+            wordId: entry.id,
+            origin: language,
+            scrollY: window.scrollY,
+          },
+          "",
+          url
+        );
+        pushedHistoryRef.current = true;
+      }
+      setSelectedWord(entry);
+      setLookupSource(source);
+    },
+    [language, meta.slug]
+  );
+
+  const handleBackToDictionary = useCallback(() => {
+    if (pushedHistoryRef.current) {
+      window.history.back();
+    } else {
+      setSelectedWord(null);
+      setLookupSource(undefined);
+      setError(null);
+    }
+  }, []);
 
   const toggleSelected = useCallback((id: string) => {
     setSelectedIds((prev) => {
@@ -183,8 +235,7 @@ export function DictionaryView({ language }: { language: Language }) {
           setError(data.error ?? "Unable to look up word.");
           return;
         }
-        setSelectedWord(data.word);
-        setLookupSource(data.source);
+        openWordWithHistory(data.word, data.source ?? "ai");
         upsertWord(data.word);
       } catch {
         setError("Network error. Please try again.");
@@ -194,7 +245,7 @@ export function DictionaryView({ language }: { language: Language }) {
         setSearchingTerm("");
       }
     },
-    [language, upsertWord]
+    [language, openWordWithHistory, upsertWord]
   );
 
   const handleDelete = useCallback(
@@ -218,6 +269,9 @@ export function DictionaryView({ language }: { language: Language }) {
     setBulkDeleting(true);
     setError(null);
     const ids = Array.from(selectedIds);
+    // Optimistically remove from UI & cache immediately
+    removeWords(ids);
+    exitSelection();
     try {
       const res = await fetch("/api/words/bulk-delete", {
         method: "POST",
@@ -227,16 +281,15 @@ export function DictionaryView({ language }: { language: Language }) {
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         setError(data.error ?? "Failed to delete selected words.");
-        return;
+        void refreshDictionary(language, true);
       }
-      removeWords(ids);
-      exitSelection();
     } catch {
       setError("Network error while deleting selected words.");
+      void refreshDictionary(language, true);
     } finally {
       setBulkDeleting(false);
     }
-  }, [bulkDeleting, exitSelection, removeWords, selectedIds]);
+  }, [bulkDeleting, exitSelection, language, refreshDictionary, removeWords, selectedIds]);
 
   return (
     <AppShell counts={counts}>
@@ -257,12 +310,8 @@ export function DictionaryView({ language }: { language: Language }) {
           entry={selectedWord}
           source={lookupSource}
           refreshing={refreshing}
-          onBack={() => {
-            setSelectedWord(null);
-            setLookupSource(undefined);
-            setError(null);
-          }}
-          backLabel={`Back to ${meta.label} Dictionary`}
+          onBack={handleBackToDictionary}
+          backLabel={meta.label}
           onSelectRelated={(word) =>
             void lookupWord(word, { lang: selectedWord.language })
           }
@@ -273,6 +322,17 @@ export function DictionaryView({ language }: { language: Language }) {
               contextSentence: entry.context_sentence,
             })
           }
+          onWordUpdated={(updated, updatedSource, prevLang) => {
+            setSelectedWord(updated);
+            setLookupSource(updatedSource);
+            upsertWord(updated, prevLang);
+          }}
+          onWordMerged={(mergedWord, removedId) => {
+            removeWords([removedId]);
+            upsertWord(mergedWord);
+            setSelectedWord(mergedWord);
+            setLookupSource("cache");
+          }}
           onDelete={handleDelete}
         />
       ) : (
@@ -420,8 +480,7 @@ export function DictionaryView({ language }: { language: Language }) {
                             if (selectionMode) {
                               toggleSelected(item.id);
                             } else {
-                              setSelectedWord(item);
-                              setLookupSource("cache");
+                              openWordWithHistory(item, "cache");
                             }
                           }}
                           className="card-interactive group flex min-h-[74px] w-full items-center gap-3 rounded-2xl px-4 py-3.5 text-left"

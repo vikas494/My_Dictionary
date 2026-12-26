@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, ne, or, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { words, type WordRow } from "@/db/schema";
 import type {
@@ -33,6 +33,25 @@ export interface WordRepository {
     limit?: number;
   }): Promise<WordEntry[]>;
   getById(id: string): Promise<WordEntry | null>;
+  findConflict(
+    normalizedWord: string,
+    language: Language,
+    normalizedContext: string,
+    excludeId: string
+  ): Promise<WordEntry | null>;
+  updateWord(
+    id: string,
+    patch: {
+      word: string;
+      normalized_word: string;
+      language: Language;
+      context_sentence: string | null;
+      normalized_context: string;
+      suggested_correction?: string | null;
+      aiEntry?: NewWordInput;
+    }
+  ): Promise<WordEntry | null>;
+  mergeWords(sourceId: string, targetId: string): Promise<WordEntry | null>;
   deleteById(id: string): Promise<boolean>;
   deleteManyByIds(ids: string[]): Promise<number>;
   countByLanguage(): Promise<Record<Language | "total", number>>;
@@ -55,6 +74,7 @@ function mapRowToEntry(row: WordRow): WordEntry {
     synonyms: row.synonyms ?? [],
     antonyms: row.antonyms ?? [],
     examples: row.examples ?? [],
+    suggested_correction: row.suggestedCorrection ?? null,
     search_count: row.searchCount,
     created_at:
       row.createdAt instanceof Date
@@ -136,6 +156,7 @@ export class DrizzleWordRepository implements WordRepository {
         synonyms: input.synonyms,
         antonyms: input.antonyms,
         examples: input.examples,
+        suggestedCorrection: input.suggested_correction ?? null,
         searchCount: 1,
         createdAt: now,
         lastSearchedAt: now,
@@ -158,6 +179,7 @@ export class DrizzleWordRepository implements WordRepository {
           synonyms: input.synonyms,
           antonyms: input.antonyms,
           examples: input.examples,
+          suggestedCorrection: input.suggested_correction ?? null,
           searchCount: sql`${words.searchCount} + 1`,
           lastSearchedAt: now,
         },
@@ -331,6 +353,110 @@ export class DrizzleWordRepository implements WordRepository {
     const rows = await db.select().from(words).where(eq(words.id, id)).limit(1);
     const row = rows[0];
     return row ? mapRowToEntry(row) : null;
+  }
+
+  async findConflict(
+    normalizedWord: string,
+    language: Language,
+    normalizedContext: string,
+    excludeId: string
+  ): Promise<WordEntry | null> {
+    const db = getDb();
+    const rows = await db
+      .select()
+      .from(words)
+      .where(
+        and(
+          eq(words.normalizedWord, normalizedWord),
+          eq(words.language, language),
+          eq(words.normalizedContext, normalizedContext),
+          ne(words.id, excludeId)
+        )
+      )
+      .limit(1);
+    const row = rows[0];
+    return row ? mapRowToEntry(row) : null;
+  }
+
+  async updateWord(
+    id: string,
+    patch: {
+      word: string;
+      normalized_word: string;
+      language: Language;
+      context_sentence: string | null;
+      normalized_context: string;
+      suggested_correction?: string | null;
+      aiEntry?: NewWordInput;
+    }
+  ): Promise<WordEntry | null> {
+    const db = getDb();
+    const setPayload = patch.aiEntry
+      ? {
+          word: patch.word,
+          normalizedWord: patch.normalized_word,
+          language: patch.language,
+          contextSentence: patch.context_sentence,
+          normalizedContext: patch.normalized_context,
+          pronunciationPhonetic: patch.aiEntry.pronunciation_phonetic,
+          pronunciationSyllables: patch.aiEntry.pronunciation_syllables,
+          pronunciationIpa: patch.aiEntry.pronunciation_ipa,
+          coreMeaning: patch.aiEntry.core_meaning,
+          partsOfSpeech: patch.aiEntry.parts_of_speech,
+          contextualMeanings: patch.aiEntry.contextual_meanings,
+          synonyms: patch.aiEntry.synonyms,
+          antonyms: patch.aiEntry.antonyms,
+          examples: patch.aiEntry.examples,
+          suggestedCorrection: patch.suggested_correction ?? null,
+          lastSearchedAt: new Date(),
+        }
+      : {
+          word: patch.word,
+          normalizedWord: patch.normalized_word,
+          language: patch.language,
+          contextSentence: patch.context_sentence,
+          normalizedContext: patch.normalized_context,
+          suggestedCorrection: patch.suggested_correction ?? null,
+          lastSearchedAt: new Date(),
+        };
+
+    const rows = await db
+      .update(words)
+      .set(setPayload)
+      .where(eq(words.id, id))
+      .returning();
+
+    const row = rows[0];
+    return row ? mapRowToEntry(row) : null;
+  }
+
+  async mergeWords(sourceId: string, targetId: string): Promise<WordEntry | null> {
+    const db = getDb();
+    const targetRows = await db
+      .select()
+      .from(words)
+      .where(eq(words.id, targetId))
+      .limit(1);
+    const target = targetRows[0];
+    if (!target) return null;
+
+    const deletedRows = await db
+      .delete(words)
+      .where(eq(words.id, sourceId))
+      .returning({ searchCount: words.searchCount });
+
+    const addedCount = deletedRows[0]?.searchCount ?? 1;
+    const updatedRows = await db
+      .update(words)
+      .set({
+        searchCount: sql`${words.searchCount} + ${addedCount}`,
+        lastSearchedAt: new Date(),
+      })
+      .where(eq(words.id, targetId))
+      .returning();
+
+    const updated = updatedRows[0];
+    return updated ? mapRowToEntry(updated) : null;
   }
 
   async deleteById(id: string): Promise<boolean> {
@@ -560,6 +686,70 @@ export class InMemoryWordRepository implements WordRepository {
   async getById(id: string): Promise<WordEntry | null> {
     const found = this.items.find((entry) => entry.id === id);
     return found ? { ...found } : null;
+  }
+
+  async findConflict(
+    normalizedWord: string,
+    language: Language,
+    normalizedContext: string,
+    excludeId: string
+  ): Promise<WordEntry | null> {
+    const found = this.items.find(
+      (item) =>
+        item.id !== excludeId &&
+        item.normalized_word === normalizedWord &&
+        item.language === language &&
+        item.normalized_context === normalizedContext
+    );
+    return found ? { ...found } : null;
+  }
+
+  async updateWord(
+    id: string,
+    patch: {
+      word: string;
+      normalized_word: string;
+      language: Language;
+      context_sentence: string | null;
+      normalized_context: string;
+      suggested_correction?: string | null;
+      aiEntry?: NewWordInput;
+    }
+  ): Promise<WordEntry | null> {
+    const item = this.items.find((entry) => entry.id === id);
+    if (!item) return null;
+    item.word = patch.word;
+    item.normalized_word = patch.normalized_word;
+    item.language = patch.language;
+    item.context_sentence = patch.context_sentence;
+    item.normalized_context = patch.normalized_context;
+    item.suggested_correction = patch.suggested_correction ?? null;
+    if (patch.aiEntry) {
+      item.pronunciation_phonetic = patch.aiEntry.pronunciation_phonetic;
+      item.pronunciation_syllables = patch.aiEntry.pronunciation_syllables;
+      item.pronunciation_ipa = patch.aiEntry.pronunciation_ipa;
+      item.core_meaning = patch.aiEntry.core_meaning;
+      item.parts_of_speech = patch.aiEntry.parts_of_speech;
+      item.contextual_meanings = patch.aiEntry.contextual_meanings;
+      item.synonyms = patch.aiEntry.synonyms;
+      item.antonyms = patch.aiEntry.antonyms;
+      item.examples = patch.aiEntry.examples;
+    }
+    item.last_searched_at = new Date().toISOString();
+    return { ...item };
+  }
+
+  async mergeWords(sourceId: string, targetId: string): Promise<WordEntry | null> {
+    const target = this.items.find((entry) => entry.id === targetId);
+    if (!target) return null;
+    const srcIdx = this.items.findIndex((entry) => entry.id === sourceId);
+    const addedCount = srcIdx >= 0 ? (this.items[srcIdx]?.search_count ?? 1) : 1;
+    if (srcIdx >= 0) {
+      this.items.splice(srcIdx, 1);
+    }
+    target.search_count += addedCount;
+    target.last_searched_at = new Date().toISOString();
+    return { ...target };
   }
 
   async deleteById(id: string): Promise<boolean> {

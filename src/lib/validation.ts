@@ -203,6 +203,50 @@ export const bulkDeleteSchema = z.object({
     .transform((ids) => Array.from(new Set(ids))),
 });
 
+export const updateWordSchema = z
+  .object({
+    word: wordTermSchema,
+    language: languageSchema,
+    contextSentence: z.string().nullish(),
+    refetchAi: z.boolean().optional().default(false),
+  })
+  .superRefine((data, ctx) => {
+    const rawContext = (data.contextSentence ?? "").trim();
+    if (rawContext.length > 0) {
+      const checked = contextSentenceSchema.safeParse(rawContext);
+      if (!checked.success) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["contextSentence"],
+          message:
+            checked.error.issues[0]?.message ?? "Invalid context sentence.",
+        });
+      }
+    }
+  })
+  .transform((data) => {
+    const rawContext = (data.contextSentence ?? "").trim();
+    const cleanedContext =
+      rawContext.length > 0
+        ? stripControlChars(rawContext).trim().replace(/\s+/g, " ")
+        : null;
+    return {
+      word: data.word,
+      language: data.language,
+      contextSentence: cleanedContext,
+      refetchAi: data.refetchAi,
+    };
+  });
+
+export const mergeWordsSchema = z
+  .object({
+    sourceId: z.string().uuid("Invalid source word identifier."),
+    targetId: z.string().uuid("Invalid target word identifier."),
+  })
+  .refine((data) => data.sourceId !== data.targetId, {
+    message: "Source and target words must be different.",
+  });
+
 export const loginRequestSchema = z.object({
   password: z
     .string()
@@ -299,6 +343,7 @@ export const aiWordSuccessSchema = z.object({
     )
     .default([])
     .transform((items) => items.filter((i) => i.sentence.length > 0).slice(0, 4)),
+  suggested_correction: optionalResilientText(80),
 });
 
 export const aiWordErrorSchema = z.object({

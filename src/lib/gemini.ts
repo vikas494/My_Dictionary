@@ -2,8 +2,10 @@ import { GoogleGenAI, Type, type Schema } from "@google/genai";
 import type { LanguageFilter, NewWordInput } from "@/lib/types";
 import {
   aiWordPayloadSchema,
+  containsNonRomanScript,
   normalizeContext,
   normalizeWord,
+  SAFE_WORD_REGEX,
   verifyEnglishScriptOnly,
 } from "@/lib/validation";
 
@@ -68,7 +70,11 @@ QUALITY & COMPLETENESS RULES:
   - Provide 2 to 3 natural, memorable sentences.
   - If language is "english": "sentence" MUST be in English; omit "translation" or leave it empty.
   - If language is "hindi_urdu": "sentence" MUST be a natural Hindi/Urdu sentence written in Roman script (e.g., "Shaam ki chai mein ajeeb sukoon milta hai.") and put its English translation in "translation".
-  - If language is "sanskrit": "sentence" MUST be a natural Sanskrit sentence written in Roman script (e.g., "Santoshah paramam sukham dadati.") and put its English translation in "translation".`;
+  - If language is "sanskrit": "sentence" MUST be a natural Sanskrit sentence written in Roman script (e.g., "Santoshah paramam sukham dadati.") and put its English translation in "translation".
+- Suggested spelling correction (OPTIONAL SMART ASSIST):
+  - Include "suggested_correction": set it ONLY if the user's typed <target_word> looks like a typo or misspelling of a real word (for example, user typed "istema" when they likely meant "ijtema", or "sukon" -> "sukoon", or "ephemral" -> "ephemeral").
+  - Write "suggested_correction" strictly in English/Roman script (no Devanagari/Arabic script).
+  - If the user's word is already spelled correctly, set "suggested_correction" to null.`;
 
 const RESPONSE_SCHEMA: Schema = {
   type: Type.OBJECT,
@@ -160,6 +166,12 @@ const RESPONSE_SCHEMA: Schema = {
         },
         required: ["sentence"],
       },
+    },
+    suggested_correction: {
+      type: Type.STRING,
+      nullable: true,
+      description:
+        "If the searched word appears misspelled (e.g. 'istema' -> 'ijtema'), provide the corrected Roman-script spelling; otherwise null.",
     },
   },
   required: [
@@ -390,6 +402,15 @@ export async function lookupWordWithGemini(
       )
     );
 
+  const rawSuggestion = entry.suggested_correction?.trim() ?? "";
+  const validSuggestion =
+    rawSuggestion.length > 0 &&
+    SAFE_WORD_REGEX.test(rawSuggestion) &&
+    !containsNonRomanScript(rawSuggestion) &&
+    normalizeWord(rawSuggestion) !== normalizedTarget
+      ? rawSuggestion
+      : null;
+
   return {
     word: canonicalDisplayWord,
     normalized_word: normalizedTarget,
@@ -408,5 +429,6 @@ export async function lookupWordWithGemini(
       sentence: ex.sentence.trim(),
       ...(ex.translation?.trim() ? { translation: ex.translation.trim() } : {}),
     })),
+    suggested_correction: validSuggestion,
   };
 }
