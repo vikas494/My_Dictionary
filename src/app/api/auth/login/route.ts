@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import {
   createSessionToken,
+  generateTabNonce,
   getSessionCookieOptions,
   isAuthConfigured,
   verifyPassword,
@@ -92,8 +93,12 @@ export async function POST(request: NextRequest) {
   }
 
   loginRateLimiter.reset(ip);
-  const token = await createSessionToken();
-  const response = NextResponse.json({ authenticated: true });
+  const tabNonce = generateTabNonce();
+  const token = await createSessionToken(tabNonce);
+  const response = NextResponse.json(
+    { authenticated: true, tabNonce },
+    { headers: { "Cache-Control": "no-store" } }
+  );
   response.cookies.set({
     ...getSessionCookieOptions(request),
     value: token,

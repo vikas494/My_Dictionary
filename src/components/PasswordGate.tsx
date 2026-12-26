@@ -2,9 +2,14 @@
 
 import { useState } from "react";
 import { ArrowRight, Eye, EyeOff, Lock, Moon, Sun } from "lucide-react";
+import { setTabToken } from "@/lib/client-auth";
 import { useTheme } from "@/components/ThemeProvider";
 
-export function PasswordGate() {
+export function PasswordGate({
+  onUnlocked,
+}: {
+  onUnlocked?: (tabNonce: string) => void;
+}) {
   const { theme, toggleTheme } = useTheme();
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -22,22 +27,28 @@ export function PasswordGate() {
       const response = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
         body: JSON.stringify({ password }),
       });
 
       const data = (await response.json().catch(() => ({}))) as {
         authenticated?: boolean;
+        tabNonce?: string;
         error?: string;
       };
 
-      if (!response.ok) {
+      if (!response.ok || !data.tabNonce) {
         setError(data.error ?? "Unable to unlock. Please try again.");
         setSubmitting(false);
         return;
       }
 
-      // Full reload ensures Server Components re-evaluate the authenticated HttpOnly cookie cleanly.
-      window.location.assign("/");
+      setTabToken(data.tabNonce);
+      if (onUnlocked) {
+        onUnlocked(data.tabNonce);
+      } else {
+        window.location.assign("/");
+      }
     } catch {
       setError("Network error. Please check your connection and try again.");
       setSubmitting(false);

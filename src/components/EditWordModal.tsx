@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertCircle, GitMerge, Save, Sparkles, X } from "lucide-react";
+import { authFetch } from "@/lib/client-auth";
 import {
   LANGUAGES,
   LANGUAGE_META,
@@ -76,7 +77,7 @@ export function EditWordModal({
     setConflict(null);
 
     try {
-      const res = await fetch(`/api/words/${encodeURIComponent(entry.id)}`, {
+      const res = await authFetch(`/api/words/${encodeURIComponent(entry.id)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -126,7 +127,7 @@ export function EditWordModal({
     setSavingMode("merge");
     setError(null);
     try {
-      const res = await fetch("/api/words/merge", {
+      const res = await authFetch("/api/words/merge", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

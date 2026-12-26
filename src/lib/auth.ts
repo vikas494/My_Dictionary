@@ -4,7 +4,10 @@ import { cookies } from "next/headers";
 import { NextResponse, type NextRequest } from "next/server";
 
 export const AUTH_SESSION_COOKIE = "lexicon_session";
-const SESSION_DURATION_SECONDS = 60 * 60 * 24 * 30; // 30 days
+export const TAB_TOKEN_HEADER = "x-session-tab-token";
+// Hard server-side safety ceiling (12h). Client also binds session to sessionStorage tabNonce
+// so closing the tab/browser or clearing Recent Apps on mobile always requires re-login.
+const SESSION_DURATION_SECONDS = 60 * 60 * 12;
 const JWT_ISSUER = "lexicon-ai-dictionary";
 const JWT_SUBJECT = "owner";
 
@@ -73,6 +76,19 @@ export function verifyPassword(
   }
 }
 
+export function generateTabNonce(): string {
+  return crypto.randomBytes(32).toString("hex");
+}
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length === 0 || bufA.length !== bufB.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 function getAuthSecretBytes(): Uint8Array | null {
   const secret = process.env.AUTH_SECRET;
   if (!secret || secret.length < 32) {
@@ -81,7 +97,7 @@ function getAuthSecretBytes(): Uint8Array | null {
   return new TextEncoder().encode(secret);
 }
 
-export async function createSessionToken(): Promise<string> {
+export async function createSessionToken(tabNonce?: string): Promise<string> {
   const secret = getAuthSecretBytes();
   if (!secret) {
     throw new Error(
@@ -89,8 +105,9 @@ export async function createSessionToken(): Promise<string> {
     );
   }
 
+  const nonce = tabNonce ?? generateTabNonce();
   const now = Math.floor(Date.now() / 1000);
-  return new SignJWT({ role: "owner" })
+  return new SignJWT({ role: "owner", tabNonce: nonce })
     .setProtectedHeader({ alg: "HS256", typ: "JWT" })
     .setIssuer(JWT_ISSUER)
     .setSubject(JWT_SUBJECT)
@@ -100,7 +117,8 @@ export async function createSessionToken(): Promise<string> {
 }
 
 export async function verifySessionToken(
-  token: string | undefined
+  token: string | undefined,
+  expectedTabNonce?: string | null
 ): Promise<boolean> {
   if (!token) {
     return false;
@@ -117,7 +135,17 @@ export async function verifySessionToken(
       subject: JWT_SUBJECT,
       algorithms: ["HS256"],
     });
-    return payload.role === "owner";
+    if (payload.role !== "owner") return false;
+    if (typeof payload.tabNonce !== "string" || payload.tabNonce.length < 16) {
+      return false;
+    }
+    if (expectedTabNonce !== undefined) {
+      if (typeof expectedTabNonce !== "string" || expectedTabNonce.length === 0) {
+        return false;
+      }
+      return timingSafeStringEqual(payload.tabNonce, expectedTabNonce.trim());
+    }
+    return true;
   } catch {
     return false;
   }
@@ -145,6 +173,11 @@ export function shouldUseSecureCookie(request?: Request | NextRequest): boolean 
   return process.env.NODE_ENV === "production";
 }
 
+/**
+ * True browser session cookie: deliberately NO maxAge and NO expires so browsers
+ * never persist it intentionally across restarts. Combined with sessionStorage
+ * tabNonce binding, closing the tab/browser or clearing Recent Apps always locks.
+ */
 export function getSessionCookieOptions(request?: Request | NextRequest) {
   return {
     name: AUTH_SESSION_COOKIE,
@@ -152,15 +185,23 @@ export function getSessionCookieOptions(request?: Request | NextRequest) {
     secure: shouldUseSecureCookie(request),
     sameSite: "strict" as const,
     path: "/",
-    maxAge: SESSION_DURATION_SECONDS,
   };
 }
 
+/**
+ * Strict dual-layer verification: BOTH the HttpOnly signed JWT cookie AND the
+ * matching X-Session-Tab-Token header (stored only in sessionStorage) must be
+ * present and cryptographically match. Fails CLOSED on any missing/bad value.
+ */
 export async function isAuthenticatedRequest(
   request: NextRequest
 ): Promise<boolean> {
   const token = request.cookies.get(AUTH_SESSION_COOKIE)?.value;
-  return verifySessionToken(token);
+  const tabNonce = request.headers.get(TAB_TOKEN_HEADER);
+  if (!token || !tabNonce) {
+    return false;
+  }
+  return verifySessionToken(token, tabNonce);
 }
 
 export async function isAuthenticatedServer(): Promise<boolean> {

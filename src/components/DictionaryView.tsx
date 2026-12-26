@@ -15,6 +15,7 @@ import { SelectableWordItem } from "@/components/SelectableWordItem";
 import { SelectionToolbar } from "@/components/SelectionToolbar";
 import { WordCard } from "@/components/WordCard";
 import { WordCardSkeleton } from "@/components/WordCardSkeleton";
+import { authFetch, downloadAuthenticatedFile } from "@/lib/client-auth";
 import {
   LANGUAGE_META,
   type Language,
@@ -215,7 +216,7 @@ export function DictionaryView({ language }: { language: Language }) {
       }
 
       try {
-        const res = await fetch("/api/search", {
+        const res = await authFetch("/api/search", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -250,7 +251,7 @@ export function DictionaryView({ language }: { language: Language }) {
 
   const handleDelete = useCallback(
     async (entry: WordEntry) => {
-      const res = await fetch(`/api/words/${encodeURIComponent(entry.id)}`, {
+      const res = await authFetch(`/api/words/${encodeURIComponent(entry.id)}`, {
         method: "DELETE",
       });
       if (!res.ok) {
@@ -273,7 +274,7 @@ export function DictionaryView({ language }: { language: Language }) {
     removeWords(ids);
     exitSelection();
     try {
-      const res = await fetch("/api/words/bulk-delete", {
+      const res = await authFetch("/api/words/bulk-delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ids }),
@@ -363,22 +364,32 @@ export function DictionaryView({ language }: { language: Language }) {
 
             {/* Export buttons */}
             <div className="flex shrink-0 items-center gap-2">
-              <a
-                href={`/api/export?language=${language}&format=csv`}
-                download
+              <button
+                type="button"
+                onClick={() =>
+                  void downloadAuthenticatedFile(
+                    `/api/export?language=${language}&format=csv`,
+                    `lexicon-${language}.csv`
+                  )
+                }
                 className="btn-glass group inline-flex min-h-[42px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium text-ink"
               >
                 <Download className="h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-y-0.5" />
                 Export CSV
-              </a>
-              <a
-                href={`/api/export?language=${language}&format=json`}
-                download
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void downloadAuthenticatedFile(
+                    `/api/export?language=${language}&format=json`,
+                    `lexicon-${language}.json`
+                  )
+                }
                 className="btn-glass group inline-flex min-h-[42px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium text-ink-secondary hover:text-ink"
               >
                 <Download className="h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-y-0.5" />
                 JSON
-              </a>
+              </button>
             </div>
           </header>
 

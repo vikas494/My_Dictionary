@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { useTheme } from "@/components/ThemeProvider";
 import { useLexiconCache } from "@/components/LexiconCacheProvider";
+import { clearTabToken, downloadAuthenticatedFile } from "@/lib/client-auth";
 import type { Language } from "@/lib/types";
 
 export interface LanguageCounts {
@@ -118,8 +119,12 @@ export function AppShell({
 
   async function handleLogout() {
     setLoggingOut(true);
+    clearTabToken();
     try {
-      await fetch("/api/auth/logout", { method: "POST" });
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        credentials: "same-origin",
+      });
     } finally {
       window.location.assign("/");
     }
@@ -434,24 +439,34 @@ export function AppShell({
         <div className="border-t border-hairline bg-[var(--bg-elevated)]/65 p-3.5 space-y-2 backdrop-blur-md">
           {/* Backup Exports */}
           <div className="grid grid-cols-2 gap-2">
-            <a
-              href="/api/export?language=all&format=csv"
-              download
-              onClick={() => setMenuOpen(false)}
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                void downloadAuthenticatedFile(
+                  "/api/export?language=all&format=csv",
+                  "lexicon-all.csv"
+                );
+              }}
               className="btn-glass flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-ink-secondary hover:text-ink"
             >
               <Download className="h-3.5 w-3.5" />
               Export CSV
-            </a>
-            <a
-              href="/api/export?language=all&format=json"
-              download
-              onClick={() => setMenuOpen(false)}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                void downloadAuthenticatedFile(
+                  "/api/export?language=all&format=json",
+                  "lexicon-all.json"
+                );
+              }}
               className="btn-glass flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-ink-secondary hover:text-ink"
             >
               <Download className="h-3.5 w-3.5" />
               JSON
-            </a>
+            </button>
           </div>
 
           {/* Theme Toggle */}

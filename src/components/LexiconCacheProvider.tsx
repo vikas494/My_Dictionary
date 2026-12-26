@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { LANGUAGES, type Language, type WordEntry } from "@/lib/types";
+import { authFetch } from "@/lib/client-auth";
 import type { QuizStatsPayload } from "@/lib/quiz-types";
 
 export interface LanguageCounts {
@@ -94,7 +95,7 @@ export function LexiconCacheProvider({
     inFlight.current.add("counts");
 
     try {
-      const res = await fetch("/api/words/counts", { cache: "no-store" });
+      const res = await authFetch("/api/words/counts", { cache: "no-store" });
       if (res.status === 401) return;
       if (!res.ok) {
         setDbWarning(
@@ -129,7 +130,7 @@ export function LexiconCacheProvider({
     if (recentWords === null) setRecentLoading(true);
 
     try {
-      const res = await fetch("/api/words?language=all&sort=recent&limit=12", {
+      const res = await authFetch("/api/words?language=all&sort=recent&limit=12", {
         cache: "no-store",
       });
       if (res.status === 401) return;
@@ -178,7 +179,7 @@ export function LexiconCacheProvider({
       }
 
       try {
-        const res = await fetch(
+        const res = await authFetch(
           `/api/words?language=${lang}&sort=az&limit=500`,
           { cache: "no-store" }
         );
@@ -303,7 +304,7 @@ export function LexiconCacheProvider({
     if (quizStats === null) setQuizStatsLoading(true);
 
     try {
-      const res = await fetch("/api/quiz/stats", { cache: "no-store" });
+      const res = await authFetch("/api/quiz/stats", { cache: "no-store" });
       if (res.status === 401 || !res.ok) return;
       const data = (await res.json()) as QuizStatsPayload;
       setQuizStats(data);

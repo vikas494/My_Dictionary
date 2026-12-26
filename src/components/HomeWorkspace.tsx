@@ -25,6 +25,7 @@ import {
   type DropdownOption,
 } from "@/components/WordSuggestionsDropdown";
 import { isCloseTypo } from "@/lib/fuzzy";
+import { authFetch } from "@/lib/client-auth";
 import {
   LANGUAGE_META,
   type LanguageFilter,
@@ -456,7 +457,7 @@ export function HomeWorkspace() {
           limit: "7",
           spelling: "true",
         });
-        const res = await fetch(`/api/suggest?${params.toString()}`, {
+        const res = await authFetch(`/api/suggest?${params.toString()}`, {
           signal: controller.signal,
         });
         if (!res.ok) return;
@@ -528,7 +529,7 @@ export function HomeWorkspace() {
       }
 
       try {
-        const res = await fetch("/api/search", {
+        const res = await authFetch("/api/search", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -610,7 +611,7 @@ export function HomeWorkspace() {
 
       if (fallbackEntry) {
         openWordWithHistory(fallbackEntry, "cache", activeTab);
-        void fetch("/api/search", {
+        void authFetch("/api/search", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -632,7 +633,7 @@ export function HomeWorkspace() {
 
       setSearching(true);
       try {
-        const res = await fetch(`/api/words/${encodeURIComponent(id)}`);
+        const res = await authFetch(`/api/words/${encodeURIComponent(id)}`);
         const data = (await res.json().catch(() => ({}))) as {
           word?: WordEntry;
           error?: string;
@@ -701,7 +702,7 @@ export function HomeWorkspace() {
 
   const handleDeleteWord = useCallback(
     async (entry: WordEntry) => {
-      const res = await fetch(`/api/words/${encodeURIComponent(entry.id)}`, {
+      const res = await authFetch(`/api/words/${encodeURIComponent(entry.id)}`, {
         method: "DELETE",
       });
       if (!res.ok) {
@@ -726,7 +727,7 @@ export function HomeWorkspace() {
     removeWords(ids);
     exitSelection();
     try {
-      const res = await fetch("/api/words/bulk-delete", {
+      const res = await authFetch("/api/words/bulk-delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ids }),

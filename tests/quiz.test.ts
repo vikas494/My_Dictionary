@@ -264,4 +264,21 @@ describe("Quiz API route auth guards", () => {
     expect(talkSrc).toMatch(/MediaRecorder/);
     expect(writtenSrc).toMatch(/MediaRecorder/);
   });
+
+  it("disables hardware echo cancellation and releases mic tracks before TTS playback for Media volume", () => {
+    const audioSrc = readFileSync(
+      resolve(process.cwd(), "src/lib/audio-recorder.ts"),
+      "utf8"
+    );
+    const talkSrc = readFileSync(
+      resolve(process.cwd(), "src/components/TalkQuizMode.tsx"),
+      "utf8"
+    );
+
+    expect(audioSrc).toMatch(/echoCancellation:\s*false/);
+    expect(audioSrc).toMatch(/noiseSuppression:\s*false/);
+    expect(audioSrc).toMatch(/autoGainControl:\s*false/);
+    expect(talkSrc).not.toMatch(/echoCancellation:\s*true/);
+    expect(talkSrc).toMatch(/releaseMicAndVad\(\)/);
+  });
 });

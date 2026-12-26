@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   AlertCircle,
@@ -24,10 +24,10 @@ import { QuizScoreChart } from "@/components/QuizScoreChart";
 import { TalkQuizMode } from "@/components/TalkQuizMode";
 import { WrittenQuizMode } from "@/components/WrittenQuizMode";
 import {
-  acquirePersistentMicStream,
   primeSpeechSynthesis,
-  stopStreamTracks,
+  unlockMicPermissionOnce,
 } from "@/lib/audio-recorder";
+import { authFetch } from "@/lib/client-auth";
 import type {
   QuizAttemptInput,
   QuizCompleteResponse,
@@ -83,24 +83,11 @@ export function QuizWorkspace() {
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Persistent MediaStream kept open across ALL questions inside a Talking Quiz session!
-  const micStreamRef = useRef<MediaStream | null>(null);
-
-  const releaseMicStream = useCallback(() => {
-    if (micStreamRef.current) {
-      stopStreamTracks(micStreamRef.current);
-      micStreamRef.current = null;
-    }
-  }, []);
-
   useEffect(() => {
     void refreshCounts();
     void refreshQuizStats();
     startBackgroundPrefetch();
-    return () => {
-      releaseMicStream();
-    };
-  }, [refreshCounts, refreshQuizStats, releaseMicStream, startBackgroundPrefetch]);
+  }, [refreshCounts, refreshQuizStats, startBackgroundPrefetch]);
 
   const activeScopeStats =
     quizStats?.scopes?.[selectedScope] ?? quizStats ?? null;
@@ -113,22 +100,21 @@ export function QuizWorkspace() {
       setError(null);
       setActiveMode(mode);
 
-      // Unlock mobile audio + acquire ONE persistent mic stream directly in user tap gesture!
+      // Unlock mobile audio + verify mic permission in tap gesture, then IMMEDIATELY
+      // stop tracks so NO mic stays open during generation or TTS (keeps Media/Music volume!).
       if (mode === "voice") {
         primeSpeechSynthesis();
-        releaseMicStream();
-        const mic = await acquirePersistentMicStream();
+        const mic = await unlockMicPermissionOnce();
         if (!mic.ok) {
           setError(mic.message);
           return;
         }
-        micStreamRef.current = mic.stream;
       }
 
       setView("loading_quiz");
 
       try {
-        const res = await fetch("/api/quiz/generate", {
+        const res = await authFetch("/api/quiz/generate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -147,7 +133,6 @@ export function QuizWorkspace() {
         };
 
         if (!res.ok || !data.questions || data.questions.length === 0) {
-          releaseMicStream();
           setError(data.error ?? "Unable to generate quiz right now.");
           setView("hub");
           return;
@@ -158,21 +143,19 @@ export function QuizWorkspace() {
         setCompletion(null);
         setView(mode);
       } catch {
-        releaseMicStream();
         setError("Network error while generating quiz. Please try again.");
         setView("hub");
       }
     },
-    [questionCount, releaseMicStream, selectedScope]
+    [questionCount, selectedScope]
   );
 
   const handleQuizComplete = useCallback(
     async (finalAttempts: QuizAttemptInput[], durationSec: number) => {
-      releaseMicStream();
       setAttempts(finalAttempts);
 
       try {
-        const res = await fetch("/api/quiz/complete", {
+        const res = await authFetch("/api/quiz/complete", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -218,14 +201,14 @@ export function QuizWorkspace() {
         setView("hub");
       }
     },
-    [activeMode, refreshQuizStats, releaseMicStream, selectedScope]
+    [activeMode, refreshQuizStats, selectedScope]
   );
 
   const openSessionReview = useCallback(async (sessionId: string) => {
     setError(null);
     setView("loading_review");
     try {
-      const res = await fetch(`/api/quiz/sessions/${sessionId}`, {
+      const res = await authFetch(`/api/quiz/sessions/${sessionId}`, {
         cache: "no-store",
       });
       const data = (await res.json().catch(() => ({}))) as QuizSessionDetailPayload & {
@@ -249,7 +232,7 @@ export function QuizWorkspace() {
       setDeleting(true);
       setError(null);
       try {
-        const res = await fetch(`/api/quiz/sessions/${sessionId}`, {
+        const res = await authFetch(`/api/quiz/sessions/${sessionId}`, {
           method: "DELETE",
         });
         if (!res.ok) {
@@ -276,7 +259,7 @@ export function QuizWorkspace() {
     setDeleting(true);
     setError(null);
     try {
-      const res = await fetch("/api/quiz/sessions/prune-all", {
+      const res = await authFetch("/api/quiz/sessions/prune-all", {
         method: "DELETE",
       });
       if (!res.ok) {
@@ -337,15 +320,12 @@ export function QuizWorkspace() {
         ) : view === "voice" ? (
           <TalkQuizMode
             questions={questions}
-            micStream={micStreamRef.current}
             onComplete={handleQuizComplete}
             onSwitchToWritten={() => {
-              releaseMicStream();
               setActiveMode("written");
               setView("written");
             }}
             onExit={() => {
-              releaseMicStream();
               setView("hub");
             }}
           />

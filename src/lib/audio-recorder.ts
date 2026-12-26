@@ -35,12 +35,20 @@ export function normalizeAudioMimeForApi(rawMime: string): string {
   return "audio/webm";
 }
 
+export const MEDIA_AUDIO_CONSTRAINTS: MediaStreamConstraints = {
+  audio: {
+    echoCancellation: false,
+    noiseSuppression: false,
+    autoGainControl: false,
+  },
+};
+
 /**
- * Opens ONE persistent MediaStream directly inside a user tap/click gesture.
- * Keep this stream open across the entire quiz session so mobile browsers
- * never drop or re-prompt permission between questions.
+ * Acquires a half-duplex audio stream with echoCancellation DISABLED so mobile
+ * browsers (Android/iOS) stay on Media/Music volume instead of switching into
+ * MODE_IN_COMMUNICATION (phone-call volume).
  */
-export async function acquirePersistentMicStream(): Promise<MicAcquireResult> {
+export async function acquireMediaMicStream(): Promise<MicAcquireResult> {
   if (typeof window === "undefined") {
     return {
       ok: false,
@@ -62,13 +70,9 @@ export async function acquirePersistentMicStream(): Promise<MicAcquireResult> {
   }
 
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-    });
+    const stream = await navigator.mediaDevices.getUserMedia(
+      MEDIA_AUDIO_CONSTRAINTS
+    );
     return { ok: true, stream };
   } catch (error) {
     const name =
@@ -104,6 +108,22 @@ export async function acquirePersistentMicStream(): Promise<MicAcquireResult> {
         "Could not start the microphone right now. Close any other app using it and try again.",
     };
   }
+}
+
+export const acquirePersistentMicStream = acquireMediaMicStream;
+
+/**
+ * Triggers/verifies microphone permission synchronously inside a user tap
+ * gesture, then immediately stops all tracks so NO mic track stays open
+ * during TTS playback (keeping hardware volume buttons on Media/Music volume).
+ */
+export async function unlockMicPermissionOnce(): Promise<
+  { ok: true } | Extract<MicAcquireResult, { ok: false }>
+> {
+  const res = await acquireMediaMicStream();
+  if (!res.ok) return res;
+  stopStreamTracks(res.stream);
+  return { ok: true };
 }
 
 export function stopStreamTracks(stream: MediaStream | null): void {

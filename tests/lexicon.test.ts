@@ -79,8 +79,11 @@ describe("Password hashing & session security", () => {
     process.env.AUTH_SECRET = "a-very-long-test-secret-with-more-than-32-chars!";
 
     try {
-      const token = await createSessionToken();
+      const token = await createSessionToken("test-nonce-1234567890abcdef");
       expect(await verifySessionToken(token)).toBe(true);
+      expect(await verifySessionToken(token, "test-nonce-1234567890abcdef")).toBe(true);
+      expect(await verifySessionToken(token, "wrong-nonce-1234567890abcdef")).toBe(false);
+      expect(await verifySessionToken(token, "")).toBe(false);
       expect(await verifySessionToken(`${token}x`)).toBe(false);
       expect(await verifySessionToken(undefined)).toBe(false);
 

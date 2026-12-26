@@ -13,12 +13,13 @@ import {
 } from "lucide-react";
 import { LanguageBadge } from "@/components/LanguageBadge";
 import {
-  acquirePersistentMicStream,
+  acquireMediaMicStream,
   pickBestAudioMimeType,
   startVoiceActivityMonitor,
   stopStreamTracks,
   type VoiceActivityMonitor,
 } from "@/lib/audio-recorder";
+import { authFetch } from "@/lib/client-auth";
 import {
   QUESTION_TYPE_LABELS,
   type AudioEvaluationResult,
@@ -38,13 +39,11 @@ const MAX_ANSWER_MS = 20_000;
 
 export function TalkQuizMode({
   questions,
-  micStream,
   onComplete,
   onSwitchToWritten,
   onExit,
 }: {
   questions: QuizQuestion[];
-  micStream: MediaStream | null;
   onComplete: (attempts: QuizAttemptInput[], durationSec: number) => Promise<void>;
   onSwitchToWritten: () => void;
   onExit: () => void;
@@ -67,8 +66,9 @@ export function TalkQuizMode({
   const indexRef = useRef(0);
   const noSpeechRetriesRef = useRef(0);
 
-  const streamRef = useRef<MediaStream | null>(micStream);
-  const ownsStreamRef = useRef(false);
+  // Strict HALF-DUPLEX mic stream: ONLY open during LISTENING, ALWAYS stopped
+  // before grading and before TTS playback so mobile volume stays on Media/Music!
+  const streamRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const vadRef = useRef<VoiceActivityMonitor | null>(null);
@@ -80,13 +80,7 @@ export function TalkQuizMode({
 
   const currentQuestion = questions[currentIndex];
 
-  useEffect(() => {
-    if (micStream && !streamRef.current) {
-      streamRef.current = micStream;
-    }
-  }, [micStream]);
-
-  const clearTimersAndVad = useCallback(() => {
+  const releaseMicAndVad = useCallback(() => {
     if (echoTimerRef.current) {
       clearTimeout(echoTimerRef.current);
       echoTimerRef.current = null;
@@ -99,28 +93,30 @@ export function TalkQuizMode({
       vadRef.current.stop();
       vadRef.current = null;
     }
+    if (streamRef.current) {
+      stopStreamTracks(streamRef.current);
+      streamRef.current = null;
+    }
     setVolumeLevel(0);
   }, []);
 
   const stopRecorder = useCallback(
     (discard: boolean) => {
       discardOnStopRef.current = discard;
-      clearTimersAndVad();
       const rec = recorderRef.current;
-      if (rec) {
-        if (rec.state === "recording" || rec.state === "paused") {
-          try {
-            rec.stop();
-          } catch {
-            // ignore
-          }
-        }
-        if (discard) {
-          recorderRef.current = null;
+      if (rec && (rec.state === "recording" || rec.state === "paused")) {
+        try {
+          rec.stop();
+        } catch {
+          // ignore
         }
       }
+      if (discard) {
+        recorderRef.current = null;
+        releaseMicAndVad();
+      }
     },
-    [clearTimersAndVad]
+    [releaseMicAndVad]
   );
 
   const stopAudioAndRecorder = useCallback(() => {
@@ -128,7 +124,8 @@ export function TalkQuizMode({
       window.speechSynthesis.cancel();
     }
     stopRecorder(true);
-  }, [stopRecorder]);
+    releaseMicAndVad();
+  }, [releaseMicAndVad, stopRecorder]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -142,64 +139,44 @@ export function TalkQuizMode({
     return () => {
       mountedRef.current = false;
       stopAudioAndRecorder();
-      if (ownsStreamRef.current && streamRef.current) {
-        stopStreamTracks(streamRef.current);
-        streamRef.current = null;
-      }
     };
   }, [stopAudioAndRecorder]);
 
-  const ensureActiveStream = useCallback(async (): Promise<MediaStream | null> => {
-    const existing = streamRef.current;
-    if (existing && existing.getAudioTracks().some((t) => t.readyState === "live")) {
-      return existing;
-    }
-    const res = await acquirePersistentMicStream();
-    if (!res.ok) {
-      setError(res.message);
-      setPaused(true);
-      pausedRef.current = true;
-      setPhase("PAUSED");
-      return null;
-    }
-    streamRef.current = res.stream;
-    ownsStreamRef.current = true;
-    return res.stream;
-  }, []);
+  const speakText = useCallback(
+    (text: string, onDone: () => void) => {
+      // Guarantee zero active mic tracks while TTS plays -> Media/Music volume!
+      releaseMicAndVad();
 
-  const speakText = useCallback((text: string, onDone: () => void) => {
-    if (
-      !mountedRef.current ||
-      typeof window === "undefined" ||
-      !("speechSynthesis" in window)
-    ) {
-      onDone();
-      return;
-    }
+      if (
+        !mountedRef.current ||
+        typeof window === "undefined" ||
+        !("speechSynthesis" in window)
+      ) {
+        onDone();
+        return;
+      }
 
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = "en-US";
-    utterance.rate = 0.96;
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = "en-US";
+      utterance.rate = 0.96;
 
-    let finished = false;
-    const doneOnce = () => {
-      if (finished || !mountedRef.current) return;
-      finished = true;
-      onDone();
-    };
+      let finished = false;
+      const doneOnce = () => {
+        if (finished || !mountedRef.current) return;
+        finished = true;
+        onDone();
+      };
 
-    utterance.onend = doneOnce;
-    utterance.onerror = doneOnce;
-    window.speechSynthesis.speak(utterance);
-  }, []);
+      utterance.onend = doneOnce;
+      utterance.onerror = doneOnce;
+      window.speechSynthesis.speak(utterance);
+    },
+    [releaseMicAndVad]
+  );
 
   const finishQuiz = useCallback(async () => {
     stopAudioAndRecorder();
-    if (ownsStreamRef.current && streamRef.current) {
-      stopStreamTracks(streamRef.current);
-      streamRef.current = null;
-    }
     setPhase("FINISHING");
     const elapsedSec = Math.round((Date.now() - startedAtRef.current) / 1000);
     await onComplete(attemptsRef.current, elapsedSec);
@@ -266,6 +243,9 @@ export function TalkQuizMode({
     const q = questions[idx];
     if (!q || !mountedRef.current) return;
 
+    // Ensure mic tracks are fully released before grading & TTS playback.
+    releaseMicAndVad();
+
     if (blob.size < 400) {
       if (noSpeechRetriesRef.current < 2) {
         noSpeechRetriesRef.current += 1;
@@ -307,7 +287,7 @@ export function TalkQuizMode({
         })
       );
 
-      const res = await fetch("/api/quiz/evaluate-audio", {
+      const res = await authFetch("/api/quiz/evaluate-audio", {
         method: "POST",
         body: formData,
       });
@@ -328,7 +308,6 @@ export function TalkQuizMode({
       const ev = data.evaluation;
       setTranscript(ev.transcript);
 
-      // Handle hands-free voice commands returned directly by Gemini
       if (ev.command === "stop") {
         if (attemptsRef.current.length > 0) {
           void finishQuiz();
@@ -368,7 +347,6 @@ export function TalkQuizMode({
         return;
       }
 
-      // If Gemini detected pure silence
       if (!ev.transcript.trim()) {
         if (noSpeechRetriesRef.current < 2) {
           noSpeechRetriesRef.current += 1;
@@ -428,10 +406,25 @@ export function TalkQuizMode({
   startListeningRef.current = async () => {
     if (!mountedRef.current || pausedRef.current) return;
 
-    const stream = await ensureActiveStream();
-    if (!stream || !mountedRef.current || pausedRef.current) return;
+    // Fresh half-duplex stream with echoCancellation=false for Media/Music volume!
+    releaseMicAndVad();
+    const acquired = await acquireMediaMicStream();
+    if (!acquired.ok) {
+      setError(acquired.message);
+      setPaused(true);
+      pausedRef.current = true;
+      setPhase("PAUSED");
+      return;
+    }
 
-    stopRecorder(true);
+    if (!mountedRef.current || pausedRef.current) {
+      stopStreamTracks(acquired.stream);
+      return;
+    }
+
+    const stream = acquired.stream;
+    streamRef.current = stream;
+
     setError(null);
     setTranscript("");
     setSpeechDetected(false);
@@ -454,8 +447,9 @@ export function TalkQuizMode({
       };
 
       recorder.onstop = () => {
-        clearTimersAndVad();
         recorderRef.current = null;
+        // Immediately stop ALL mic tracks & close AudioContext before grading/TTS!
+        releaseMicAndVad();
         if (skipRequestedRef.current) {
           skipRequestedRef.current = false;
           void skipCurrentQuestionRef.current();
@@ -472,7 +466,7 @@ export function TalkQuizMode({
       };
 
       recorder.onerror = () => {
-        clearTimersAndVad();
+        releaseMicAndVad();
         setError("Audio recorder encountered an issue. Tap Resume or switch to Written Test.");
         setPaused(true);
         pausedRef.current = true;
@@ -481,9 +475,8 @@ export function TalkQuizMode({
 
       recorder.start(250);
 
-      // Attach live AudioContext RMS monitor + hands-free silence detection (VAD)
       vadRef.current = startVoiceActivityMonitor(stream, {
-        speechThreshold: 0.028,
+        speechThreshold: 0.032,
         silenceDurationMs: 2000,
         noSpeechTimeoutMs: 7000,
         onVolume: (rms) => {
@@ -521,13 +514,13 @@ export function TalkQuizMode({
         },
       });
 
-      // Hard safety cap of 20s per answer so payload stays well below 2 MB.
       maxDurationTimerRef.current = setTimeout(() => {
         if (!pausedRef.current && mountedRef.current && recorderRef.current) {
           stopRecorder(false);
         }
       }, MAX_ANSWER_MS);
     } catch {
+      releaseMicAndVad();
       setError("Could not start audio recording. Switch to Written Test or reload.");
       setPaused(true);
       pausedRef.current = true;
@@ -621,7 +614,11 @@ export function TalkQuizMode({
   }
 
   const orbScale =
-    phase === "LISTENING" ? 1 + volumeLevel * 0.24 : phase === "SPEAKING_QUESTION" || phase === "SPEAKING_FEEDBACK" ? 1.04 : 1;
+    phase === "LISTENING"
+      ? 1 + volumeLevel * 0.24
+      : phase === "SPEAKING_QUESTION" || phase === "SPEAKING_FEEDBACK"
+        ? 1.04
+        : 1;
 
   const orbClass =
     phase === "LISTENING"
@@ -724,7 +721,6 @@ export function TalkQuizMode({
           </p>
         ) : null}
 
-        {/* Transcript / Evaluation Feedback */}
         {lastFeedback && phase === "SPEAKING_FEEDBACK" ? (
           <div className="mt-5 w-full max-w-md rounded-2xl border border-hairline bg-[var(--bg)] p-4 text-left text-sm">
             <div className="flex items-center justify-between gap-2">

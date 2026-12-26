@@ -12,10 +12,11 @@ import {
   Sparkles,
 } from "lucide-react";
 import {
-  acquirePersistentMicStream,
+  acquireMediaMicStream,
   pickBestAudioMimeType,
   stopStreamTracks,
 } from "@/lib/audio-recorder";
+import { authFetch } from "@/lib/client-auth";
 import { LanguageBadge } from "@/components/LanguageBadge";
 import {
   QUESTION_TYPE_LABELS,
@@ -105,7 +106,7 @@ export function WrittenQuizMode({
       const ext = mime.includes("mp4") ? "mp4" : mime.includes("ogg") ? "ogg" : "webm";
       formData.append("audio", blob, `dictation.${ext}`);
 
-      const res = await fetch("/api/quiz/transcribe", {
+      const res = await authFetch("/api/quiz/transcribe", {
         method: "POST",
         body: formData,
       });
@@ -148,16 +149,13 @@ export function WrittenQuizMode({
 
     setError(null);
 
-    let stream = streamRef.current;
-    if (!stream || !stream.getAudioTracks().some((t) => t.readyState === "live")) {
-      const acquired = await acquirePersistentMicStream();
-      if (!acquired.ok) {
-        setError(acquired.message);
-        return;
-      }
-      stream = acquired.stream;
-      streamRef.current = stream;
+    const acquired = await acquireMediaMicStream();
+    if (!acquired.ok) {
+      setError(acquired.message);
+      return;
     }
+    const stream = acquired.stream;
+    streamRef.current = stream;
 
     try {
       const mime = pickBestAudioMimeType();
@@ -177,6 +175,10 @@ export function WrittenQuizMode({
 
       recorder.onstop = () => {
         recorderRef.current = null;
+        if (streamRef.current) {
+          stopStreamTracks(streamRef.current);
+          streamRef.current = null;
+        }
         if (mountedRef.current) setRecording(false);
         if (discardOnStopRef.current || !mountedRef.current) {
           chunksRef.current = [];
@@ -190,6 +192,10 @@ export function WrittenQuizMode({
 
       recorder.onerror = () => {
         recorderRef.current = null;
+        if (streamRef.current) {
+          stopStreamTracks(streamRef.current);
+          streamRef.current = null;
+        }
         if (mountedRef.current) {
           setRecording(false);
           setError("Could not record audio. You can keep typing.");
@@ -210,7 +216,7 @@ export function WrittenQuizMode({
     setError(null);
 
     try {
-      const evalRes = await fetch("/api/quiz/evaluate", {
+      const evalRes = await authFetch("/api/quiz/evaluate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

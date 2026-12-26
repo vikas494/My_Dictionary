@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { EditWordModal } from "@/components/EditWordModal";
 import { LanguageBadge } from "@/components/LanguageBadge";
+import { authFetch } from "@/lib/client-auth";
 import {
   LANGUAGE_META,
   type Language,
@@ -110,7 +111,7 @@ export function WordCard({
     setRenameConflictId(null);
 
     try {
-      const res = await fetch(`/api/words/${encodeURIComponent(entry.id)}`, {
+      const res = await authFetch(`/api/words/${encodeURIComponent(entry.id)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -148,7 +149,7 @@ export function WordCard({
     setRenaming(true);
     setRenameError(null);
     try {
-      const res = await fetch("/api/words/merge", {
+      const res = await authFetch("/api/words/merge", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
