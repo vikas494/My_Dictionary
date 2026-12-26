@@ -105,7 +105,12 @@ export const quizSessions = pgTable(
     correctCount: integer("correct_count").notNull(),
     scorePercent: integer("score_percent").notNull(),
     durationSec: integer("duration_sec").notNull(),
-    summaryNote: text("summary_note").default("").notNull(),
+    summaryNote: text("summary_note"),
+    detailsPruned: boolean("details_pruned").default(false).notNull(),
+    // Compact ~40-byte per-language score map preserved even after Q&A details are pruned.
+    languageScores: jsonb("language_scores").$type<
+      Partial<Record<"english" | "hindi_urdu" | "sanskrit", number>>
+    >(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),

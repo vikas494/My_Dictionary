@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
@@ -11,7 +11,11 @@ import {
   MicOff,
   Sparkles,
 } from "lucide-react";
-import { requestMicrophonePermission } from "@/lib/mic-permission";
+import {
+  acquirePersistentMicStream,
+  pickBestAudioMimeType,
+  stopStreamTracks,
+} from "@/lib/audio-recorder";
 import { LanguageBadge } from "@/components/LanguageBadge";
 import {
   QUESTION_TYPE_LABELS,
@@ -19,27 +23,6 @@ import {
   type QuizEvaluationResult,
   type QuizQuestion,
 } from "@/lib/quiz-types";
-
-interface DictationRecognition {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null;
-  onerror: ((ev: { error?: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-}
-
-function getDictationCtor(): (new () => DictationRecognition) | null {
-  if (typeof window === "undefined") return null;
-  const w = window as unknown as {
-    SpeechRecognition?: new () => DictationRecognition;
-    webkitSpeechRecognition?: new () => DictationRecognition;
-  };
-  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
-}
 
 export function WrittenQuizMode({
   questions,
@@ -56,132 +39,173 @@ export function WrittenQuizMode({
   );
   const [showHint, setShowHint] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
   const [micSupported, setMicSupported] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const startedAtRef = useRef(Date.now());
-  const recRef = useRef<DictationRecognition | null>(null);
-  const micUnlockedRef = useRef(false);
+  const streamRef = useRef<MediaStream | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const discardOnStopRef = useRef(false);
+  const mountedRef = useRef(true);
+  const activeIndexRef = useRef(0);
 
   const q = questions[currentIndex];
   const currentAnswer = answers[currentIndex] ?? "";
   const isLast = currentIndex === questions.length - 1;
   const progressPct = Math.round(((currentIndex + 1) / questions.length) * 100);
 
-  useEffect(() => {
-    setMicSupported(Boolean(getDictationCtor()));
-    return () => {
-      if (recRef.current) {
-        try {
-          recRef.current.abort();
-        } catch {
-          // ignore
-        }
-      }
-    };
-  }, []);
+  activeIndexRef.current = currentIndex;
 
-  useEffect(() => {
-    setShowHint(false);
-    stopDictation();
-  }, [currentIndex]);
-
-  function stopDictation() {
-    if (recRef.current) {
+  const stopDictation = useCallback((discard: boolean) => {
+    discardOnStopRef.current = discard;
+    const rec = recorderRef.current;
+    if (rec && (rec.state === "recording" || rec.state === "paused")) {
       try {
-        recRef.current.onresult = null;
-        recRef.current.onerror = null;
-        recRef.current.onend = null;
-        recRef.current.stop();
+        rec.stop();
       } catch {
         // ignore
       }
-      recRef.current = null;
     }
-    setRecording(false);
+    if (discard) {
+      recorderRef.current = null;
+      setRecording(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    setMicSupported(
+      typeof window !== "undefined" && typeof MediaRecorder !== "undefined"
+    );
+    return () => {
+      mountedRef.current = false;
+      stopDictation(true);
+      if (streamRef.current) {
+        stopStreamTracks(streamRef.current);
+        streamRef.current = null;
+      }
+    };
+  }, [stopDictation]);
+
+  useEffect(() => {
+    setShowHint(false);
+    stopDictation(true);
+  }, [currentIndex, stopDictation]);
+
+  async function transcribeBlob(blob: Blob, targetIdx: number) {
+    if (blob.size < 350) return;
+    setTranscribing(true);
+    setError(null);
+    try {
+      const formData = new FormData();
+      const mime = blob.type || "audio/webm";
+      const ext = mime.includes("mp4") ? "mp4" : mime.includes("ogg") ? "ogg" : "webm";
+      formData.append("audio", blob, `dictation.${ext}`);
+
+      const res = await fetch("/api/quiz/transcribe", {
+        method: "POST",
+        body: formData,
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        transcript?: string;
+        error?: string;
+      };
+
+      if (!res.ok) {
+        if (mountedRef.current) {
+          setError(data.error ?? "Unable to transcribe audio. Please try typing.");
+        }
+        return;
+      }
+
+      const text = (data.transcript ?? "").trim();
+      if (text && mountedRef.current) {
+        setAnswers((prev) => {
+          const next = [...prev];
+          const existing = (next[targetIdx] ?? "").trim();
+          next[targetIdx] = existing ? `${existing} ${text}` : text;
+          return next;
+        });
+      }
+    } catch {
+      if (mountedRef.current) {
+        setError("Network error while transcribing voice note.");
+      }
+    } finally {
+      if (mountedRef.current) setTranscribing(false);
+    }
   }
 
   async function toggleDictation() {
     if (recording) {
-      stopDictation();
+      stopDictation(false);
       return;
     }
-
-    const Ctor = getDictationCtor();
-    if (!Ctor) {
-      setMicSupported(false);
-      return;
-    }
+    if (transcribing) return;
 
     setError(null);
 
-    // Unlock native mobile mic permission synchronously on first tap!
-    if (!micUnlockedRef.current) {
-      const perm = await requestMicrophonePermission();
-      if (!perm.ok) {
-        setError(perm.message);
+    let stream = streamRef.current;
+    if (!stream || !stream.getAudioTracks().some((t) => t.readyState === "live")) {
+      const acquired = await acquirePersistentMicStream();
+      if (!acquired.ok) {
+        setError(acquired.message);
         return;
       }
-      micUnlockedRef.current = true;
+      stream = acquired.stream;
+      streamRef.current = stream;
     }
 
-    const prefix = currentAnswer.trim() ? `${currentAnswer.trim()} ` : "";
     try {
-      const rec = new Ctor();
-      rec.continuous = true;
-      rec.interimResults = true;
-      rec.lang = "en-IN";
-      recRef.current = rec;
+      const mime = pickBestAudioMimeType();
+      const recorder = mime
+        ? new MediaRecorder(stream, { mimeType: mime })
+        : new MediaRecorder(stream);
+      recorderRef.current = recorder;
+      chunksRef.current = [];
+      discardOnStopRef.current = false;
+      const capturedIdx = activeIndexRef.current;
 
-      rec.onresult = (event) => {
-        let spoken = "";
-        for (let i = 0; i < event.results.length; i++) {
-          spoken += event.results[i]?.[0]?.transcript ?? "";
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          chunksRef.current.push(ev.data);
         }
-        setAnswers((prev) => {
-          const next = [...prev];
-          next[currentIndex] = `${prefix}${spoken.trim()}`;
-          return next;
-        });
       };
 
-      rec.onerror = (event) => {
-        const errCode = event.error ?? "";
-        setRecording(false);
-        // Never show a permission error for silence or normal abort!
-        if (errCode === "aborted" || errCode === "no-speech") {
+      recorder.onstop = () => {
+        recorderRef.current = null;
+        if (mountedRef.current) setRecording(false);
+        if (discardOnStopRef.current || !mountedRef.current) {
+          chunksRef.current = [];
           return;
         }
-        if (errCode === "not-allowed" || errCode === "service-not-allowed") {
-          micUnlockedRef.current = false;
-          setError(
-            "Microphone access is blocked. Tap the address bar lock/settings icon → Permissions → allow Microphone, then reload."
-          );
-          return;
-        }
-        if (errCode === "audio-capture") {
-          setError("No microphone input detected on this device.");
+        const blobType = recorder.mimeType || mime || "audio/webm";
+        const blob = new Blob(chunksRef.current, { type: blobType });
+        chunksRef.current = [];
+        void transcribeBlob(blob, capturedIdx);
+      };
+
+      recorder.onerror = () => {
+        recorderRef.current = null;
+        if (mountedRef.current) {
+          setRecording(false);
+          setError("Could not record audio. You can keep typing.");
         }
       };
 
-      rec.onend = () => {
-        setRecording(false);
-      };
-
-      rec.start();
+      recorder.start(250);
       setRecording(true);
-    } catch (err) {
+    } catch {
       setRecording(false);
-      const name = err instanceof Error ? err.name : "";
-      if (name !== "InvalidStateError") {
-        setError("Could not start voice dictation. You can keep typing.");
-      }
+      setError("Could not start voice dictation. You can keep typing.");
     }
   }
 
   async function handleSubmitQuiz() {
-    stopDictation();
+    stopDictation(true);
     setSubmitting(true);
     setError(null);
 
@@ -241,7 +265,7 @@ export function WrittenQuizMode({
   if (!q) return null;
 
   return (
-    <div className="space-y-5 animate-fade-up">
+    <div className="mx-auto w-full max-w-2xl min-w-0 space-y-5 animate-fade-up">
       {/* Progress bar */}
       <div className="space-y-2">
         <div className="flex items-center justify-between text-xs font-medium text-ink-secondary">
@@ -285,7 +309,7 @@ export function WrittenQuizMode({
           </button>
         </div>
 
-        <h2 className="mt-5 font-editorial text-2xl leading-snug text-ink sm:text-[30px]">
+        <h2 className="mt-5 break-words font-editorial text-2xl leading-snug text-ink sm:text-[30px]">
           {q.questionText}
         </h2>
 
@@ -295,7 +319,7 @@ export function WrittenQuizMode({
           </div>
         ) : null}
 
-        {/* Answer textarea + per-question Mic dictation button */}
+        {/* Answer textarea + per-question MediaRecorder Mic button */}
         <form
           autoComplete="off"
           onSubmit={(e) => {
@@ -340,15 +364,24 @@ export function WrittenQuizMode({
               <button
                 type="button"
                 onClick={() => void toggleDictation()}
-                aria-label={recording ? "Stop dictation" : "Dictate answer"}
+                disabled={transcribing}
+                aria-label={
+                  transcribing
+                    ? "Transcribing audio"
+                    : recording
+                      ? "Stop dictation"
+                      : "Dictate answer"
+                }
                 title={recording ? "Stop recording" : "Speak your answer"}
-                className={`absolute right-2.5 bottom-3 flex h-10 w-10 items-center justify-center rounded-xl transition active:scale-95 ${
+                className={`absolute right-2.5 bottom-3 flex h-10 w-10 items-center justify-center rounded-xl transition active:scale-95 disabled:opacity-60 ${
                   recording
                     ? "bg-red-600 text-white shadow-[0_0_16px_rgba(220,38,38,0.55)] animate-pulse"
                     : "btn-glass text-ink-secondary hover:text-ink"
                 }`}
               >
-                {recording ? (
+                {transcribing ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : recording ? (
                   <MicOff className="h-4 w-4" />
                 ) : (
                   <Mic className="h-4 w-4" />
@@ -359,7 +392,11 @@ export function WrittenQuizMode({
 
           {recording ? (
             <p className="mt-2 text-xs font-medium text-red-600 dark:text-red-400">
-              Recording... tap the mic button again when finished.
+              Recording... tap the mic button again to transcribe.
+            </p>
+          ) : transcribing ? (
+            <p className="mt-2 text-xs font-medium text-violet-600 dark:text-violet-400">
+              Transcribing your voice into English script...
             </p>
           ) : null}
 
@@ -369,7 +406,7 @@ export function WrittenQuizMode({
               className="mt-3 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300"
             >
               <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{error}</span>
+              <span className="break-words">{error}</span>
             </div>
           ) : null}
 
@@ -387,8 +424,8 @@ export function WrittenQuizMode({
             {isLast ? (
               <button
                 type="submit"
-                disabled={submitting}
-                className="btn-premium inline-flex min-h-[44px] items-center gap-2 rounded-xl px-6 text-sm font-semibold"
+                disabled={submitting || transcribing}
+                className="btn-premium inline-flex min-h-[44px] items-center gap-2 rounded-xl px-6 text-sm font-semibold disabled:opacity-60"
               >
                 {submitting ? (
                   <>
@@ -405,8 +442,8 @@ export function WrittenQuizMode({
             ) : (
               <button
                 type="submit"
-                disabled={submitting}
-                className="btn-premium inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-5 text-sm font-semibold"
+                disabled={submitting || transcribing}
+                className="btn-premium inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-5 text-sm font-semibold disabled:opacity-60"
               >
                 <span>Next</span>
                 <ArrowRight className="h-4 w-4" />

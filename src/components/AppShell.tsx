@@ -128,7 +128,7 @@ export function AppShell({
   const isHomeActive = pathname === "/";
 
   return (
-    <div className="min-h-dvh flex flex-col">
+    <div className="min-h-dvh w-full max-w-full overflow-x-clip flex flex-col">
       {/* Sticky frosted-glass editorial header */}
       <header className="glass-header sticky top-0 z-30">
         <div className="mx-auto flex h-16 max-w-4xl items-center justify-between px-4 sm:px-6">
@@ -495,7 +495,11 @@ export function AppShell({
         </div>
       </aside>
 
-      <main className="mx-auto w-full max-w-3xl flex-1 px-4 pt-6 pb-16 sm:px-6 sm:pt-8">
+      <main
+        className={`mx-auto w-full min-w-0 flex-1 px-4 pt-6 pb-16 sm:px-6 sm:pt-8 ${
+          isQuizActive ? "max-w-4xl" : "max-w-3xl"
+        }`}
+      >
         {children}
       </main>
     </div>

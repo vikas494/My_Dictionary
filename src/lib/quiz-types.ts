@@ -93,8 +93,37 @@ export interface QuizSessionSummary {
   correct_count: number;
   score_percent: number;
   duration_sec: number;
-  summary_note: string;
+  summary_note: string | null;
+  details_pruned: boolean;
+  language_scores: Partial<Record<Language, number>> | null;
   created_at: string;
+}
+
+export type VoiceCommand = "repeat" | "hint" | "skip" | "stop" | null;
+
+export interface AudioEvaluationResult extends QuizEvaluationResult {
+  transcript: string;
+  command: VoiceCommand;
+}
+
+export interface QuizSessionDetailAttempt {
+  id: string;
+  word_id: string;
+  word: string;
+  language: Language;
+  question_type: QuizQuestionType;
+  question_text: string;
+  user_answer: string;
+  score: number;
+  is_correct: boolean;
+  ai_feedback: string;
+  ideal_example: string;
+  created_at: string;
+}
+
+export interface QuizSessionDetailPayload {
+  session: QuizSessionSummary;
+  attempts: QuizSessionDetailAttempt[];
 }
 
 export interface QuizTrend {

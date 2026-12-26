@@ -1,9 +1,18 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { NextRequest } from "next/server";
 import { beforeAll, describe, expect, it } from "vitest";
 import { POST as quizCompletePost } from "@/app/api/quiz/complete/route";
+import { POST as quizEvaluateAudioPost } from "@/app/api/quiz/evaluate-audio/route";
 import { POST as quizEvaluatePost } from "@/app/api/quiz/evaluate/route";
 import { POST as quizGeneratePost } from "@/app/api/quiz/generate/route";
+import {
+  DELETE as quizSessionDelete,
+  GET as quizSessionGet,
+} from "@/app/api/quiz/sessions/[id]/route";
+import { DELETE as quizPruneAllDelete } from "@/app/api/quiz/sessions/prune-all/route";
 import { GET as quizStatsGet } from "@/app/api/quiz/stats/route";
+import { POST as quizTranscribePost } from "@/app/api/quiz/transcribe/route";
 import { hashPassword } from "@/lib/auth";
 import {
   computeNextMastery,
@@ -186,5 +195,73 @@ describe("Quiz API route auth guards", () => {
       })
     );
     expect(compRes.status).toBe(401);
+
+    const evalAudioRes = await quizEvaluateAudioPost(
+      new NextRequest("http://localhost:3000/api/quiz/evaluate-audio", {
+        method: "POST",
+        headers: {
+          host: "localhost:3000",
+          origin: "http://localhost:3000",
+        },
+      })
+    );
+    expect(evalAudioRes.status).toBe(401);
+
+    const transcribeRes = await quizTranscribePost(
+      new NextRequest("http://localhost:3000/api/quiz/transcribe", {
+        method: "POST",
+        headers: {
+          host: "localhost:3000",
+          origin: "http://localhost:3000",
+        },
+      })
+    );
+    expect(transcribeRes.status).toBe(401);
+
+    const sampleId = "11111111-1111-4111-8111-111111111111";
+    const sessionGetRes = await quizSessionGet(
+      new NextRequest(`http://localhost:3000/api/quiz/sessions/${sampleId}`),
+      { params: Promise.resolve({ id: sampleId }) }
+    );
+    expect(sessionGetRes.status).toBe(401);
+
+    const sessionDelRes = await quizSessionDelete(
+      new NextRequest(`http://localhost:3000/api/quiz/sessions/${sampleId}`, {
+        method: "DELETE",
+        headers: {
+          host: "localhost:3000",
+          origin: "http://localhost:3000",
+        },
+      }),
+      { params: Promise.resolve({ id: sampleId }) }
+    );
+    expect(sessionDelRes.status).toBe(401);
+
+    const pruneAllRes = await quizPruneAllDelete(
+      new NextRequest("http://localhost:3000/api/quiz/sessions/prune-all", {
+        method: "DELETE",
+        headers: {
+          host: "localhost:3000",
+          origin: "http://localhost:3000",
+        },
+      })
+    );
+    expect(pruneAllRes.status).toBe(401);
+  });
+
+  it("uses MediaRecorder + Gemini audio instead of SpeechRecognition in both quiz modes", () => {
+    const talkSrc = readFileSync(
+      resolve(process.cwd(), "src/components/TalkQuizMode.tsx"),
+      "utf8"
+    );
+    const writtenSrc = readFileSync(
+      resolve(process.cwd(), "src/components/WrittenQuizMode.tsx"),
+      "utf8"
+    );
+
+    expect(talkSrc).not.toMatch(/SpeechRecognition|webkitSpeechRecognition/);
+    expect(writtenSrc).not.toMatch(/SpeechRecognition|webkitSpeechRecognition/);
+    expect(talkSrc).toMatch(/MediaRecorder/);
+    expect(writtenSrc).toMatch(/MediaRecorder/);
   });
 });

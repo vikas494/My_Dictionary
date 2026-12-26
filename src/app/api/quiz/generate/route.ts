@@ -5,7 +5,10 @@ import { verifyCsrfOrigin } from "@/lib/csrf";
 import { AiServiceError } from "@/lib/gemini";
 import { generateQuizQuestionsWithGemini } from "@/lib/quiz-ai";
 import { selectAdaptiveWords } from "@/lib/quiz-engine";
-import { getWordsWithMastery } from "@/lib/quiz-repository";
+import {
+  getWordsWithMastery,
+  getWordsWithMasteryByIds,
+} from "@/lib/quiz-repository";
 import { quizAiRateLimiter } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
@@ -22,6 +25,7 @@ const generateRequestSchema = z.object({
       message: "Question count must be 5, 7, or 10.",
     })
     .default(5),
+  wordIds: z.array(z.string().uuid()).min(1).max(12).optional(),
 });
 
 export async function POST(request: NextRequest) {
@@ -53,17 +57,33 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const candidates = await getWordsWithMastery(parsed.data.languageFilter);
-    if (candidates.length < 3) {
-      return NextResponse.json(
-        {
-          error:
-            "Save at least 3 words in this language scope before starting a quiz.",
-          code: "INSUFFICIENT_WORDS",
-          availableCount: candidates.length,
-        },
-        { status: 422 }
-      );
+    let selected;
+    if (parsed.data.wordIds && parsed.data.wordIds.length > 0) {
+      selected = await getWordsWithMasteryByIds(parsed.data.wordIds);
+      if (selected.length === 0) {
+        return NextResponse.json(
+          {
+            error: "None of the words from that past quiz are saved anymore.",
+            code: "INSUFFICIENT_WORDS",
+          },
+          { status: 422 }
+        );
+      }
+    } else {
+      const candidates = await getWordsWithMastery(parsed.data.languageFilter);
+      if (candidates.length < 3) {
+        return NextResponse.json(
+          {
+            error:
+              "Save at least 3 words in this language scope before starting a quiz.",
+            code: "INSUFFICIENT_WORDS",
+            availableCount: candidates.length,
+          },
+          { status: 422 }
+        );
+      }
+      const targetCount = Math.min(parsed.data.questionCount, candidates.length);
+      selected = selectAdaptiveWords(candidates, targetCount);
     }
 
     const quota = quizAiRateLimiter.consume("global-quiz-ai");
@@ -79,8 +99,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const targetCount = Math.min(parsed.data.questionCount, candidates.length);
-    const selected = selectAdaptiveWords(candidates, targetCount);
     const questions = await generateQuizQuestionsWithGemini(selected);
 
     return NextResponse.json(
