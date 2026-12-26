@@ -1,4 +1,4 @@
-import { desc, eq, inArray, sql } from "drizzle-orm";
+import { desc, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db";
 import { quizAttempts, quizSessions, wordMastery, words } from "@/db/schema";
 import {
@@ -9,18 +9,21 @@ import {
 } from "@/lib/quiz-engine";
 import {
   QUESTION_TYPE_LABELS,
+  type LanguageSnapshotItem,
   type MasteryUpdateSummary,
   type QuizAttemptInput,
   type QuizCompleteResponse,
   type QuizLanguageFilter,
   type QuizMode,
   type QuizQuestionType,
+  type QuizScopeStats,
   type QuizSessionSummary,
   type QuizStatsPayload,
+  type SessionLanguageBreakdown,
   type WordMasteryState,
   type WordWithMastery,
 } from "@/lib/quiz-types";
-import type { WordEntry } from "@/lib/types";
+import { LANGUAGES, LANGUAGE_META, type Language, type WordEntry } from "@/lib/types";
 
 function mapMasteryRow(
   row: typeof wordMastery.$inferSelect
@@ -57,6 +60,11 @@ function mapSessionRow(
     summary_note: row.summaryNote,
     created_at: row.createdAt.toISOString(),
   };
+}
+
+function scopeDisplayLabel(scope: QuizLanguageFilter): string {
+  if (scope === "all") return "overall";
+  return LANGUAGE_META[scope].label;
 }
 
 export async function getWordsWithMastery(
@@ -105,68 +113,114 @@ export async function getWordsWithMastery(
   });
 }
 
-export async function getQuizStats(): Promise<QuizStatsPayload> {
-  const db = getDb();
-  const nowMs = Date.now();
+function buildScopeStats(params: {
+  scope: QuizLanguageFilter;
+  sessions: QuizSessionSummary[];
+  wordRows: Array<{
+    id: string;
+    word: string;
+    language: Language;
+    masteryScore: number | null;
+    timesTested: number | null;
+    weakAreas: string[] | null;
+    nextReviewAt: Date | null;
+  }>;
+  attemptRows: Array<{
+    language: Language;
+    questionType: string;
+    score: number;
+    sessionId: string;
+    createdAt: Date;
+    mode: string;
+  }>;
+  nowMs: number;
+}): QuizScopeStats {
+  const { scope, sessions, wordRows, attemptRows, nowMs } = params;
 
-  const [sessionRows, wordRows, attemptTypeRows] = await Promise.all([
-    db
-      .select()
-      .from(quizSessions)
-      .orderBy(desc(quizSessions.createdAt))
-      .limit(30),
-    db
-      .select({
-        id: words.id,
-        word: words.word,
-        language: words.language,
-        masteryScore: wordMastery.masteryScore,
-        timesTested: wordMastery.timesTested,
-        weakAreas: wordMastery.weakAreas,
-        nextReviewAt: wordMastery.nextReviewAt,
-      })
-      .from(words)
-      .leftJoin(wordMastery, eq(words.id, wordMastery.wordId)),
-    db
-      .select({
-        questionType: quizAttempts.questionType,
-        avgScore: sql<number>`avg(${quizAttempts.score})::float`,
-        attempts: sql<number>`count(*)::int`,
-      })
-      .from(quizAttempts)
-      .groupBy(quizAttempts.questionType),
-  ]);
+  const scopedWords =
+    scope === "all"
+      ? wordRows
+      : wordRows.filter((row) => row.language === scope);
 
-  const sessions = sessionRows.map(mapSessionRow);
-  const totalQuizzes = sessions.length;
-  const averageScore =
-    totalQuizzes > 0
-      ? Math.round(
-          sessions.reduce((acc, s) => acc + s.score_percent, 0) / totalQuizzes
-        )
-      : 0;
+  const scopedSessions =
+    scope === "all"
+      ? sessions
+      : sessions.filter((s) => s.language_filter === scope);
 
-  const trend = computeScoreTrend(sessions.map((s) => s.score_percent));
+  const scopedAttempts =
+    scope === "all"
+      ? attemptRows
+      : attemptRows.filter((a) => a.language === scope);
 
-  // Chart series chronological (oldest -> newest, up to last 14 quizzes)
-  const scoreSeries = [...sessions]
-    .slice(0, 14)
-    .reverse()
-    .map((s) => ({
+  let scorePoints: Array<{
+    id: string;
+    date: string;
+    score_percent: number;
+    mode: QuizMode;
+  }>;
+
+  if (scope === "all") {
+    scorePoints = [...scopedSessions].map((s) => ({
       id: s.id,
       date: s.created_at,
       score_percent: s.score_percent,
       mode: s.mode,
     }));
+  } else {
+    const dedicatedById = new Set(scopedSessions.map((s) => s.id));
+    const derivedFromAttempts = new Map<
+      string,
+      { sum: number; count: number; date: string; mode: QuizMode }
+    >();
+
+    for (const a of scopedAttempts) {
+      if (dedicatedById.has(a.sessionId)) continue;
+      const existing = derivedFromAttempts.get(a.sessionId) ?? {
+        sum: 0,
+        count: 0,
+        date: a.createdAt.toISOString(),
+        mode: a.mode === "voice" ? "voice" : "written",
+      };
+      existing.sum += a.score;
+      existing.count += 1;
+      derivedFromAttempts.set(a.sessionId, existing);
+    }
+
+    scorePoints = [
+      ...scopedSessions.map((s) => ({
+        id: s.id,
+        date: s.created_at,
+        score_percent: s.score_percent,
+        mode: s.mode,
+      })),
+      ...Array.from(derivedFromAttempts.entries()).map(([sid, agg]) => ({
+        id: `${sid}-${scope}`,
+        date: agg.date,
+        score_percent: Math.round((agg.sum / (agg.count * 10)) * 100),
+        mode: agg.mode,
+      })),
+    ].sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+  }
+
+  const totalQuizzes = scopedSessions.length;
+  const averageScore =
+    scorePoints.length > 0
+      ? Math.round(
+          scorePoints.reduce((acc, s) => acc + s.score_percent, 0) /
+            scorePoints.length
+        )
+      : 0;
+
+  const trend = computeScoreTrend(scorePoints.map((p) => p.score_percent));
+  const scoreSeries = [...scorePoints].slice(0, 14).reverse();
 
   let mastered = 0;
   let learning = 0;
   let needsPractice = 0;
   let dueToday = 0;
+  const weakCandidates: QuizScopeStats["weakWords"] = [];
 
-  const weakCandidates: QuizStatsPayload["weakWords"] = [];
-
-  for (const row of wordRows) {
+  for (const row of scopedWords) {
     const score = row.masteryScore ?? 0;
     const tested = row.timesTested ?? 0;
     const tier = tierFromScore(score);
@@ -191,15 +245,21 @@ export async function getQuizStats(): Promise<QuizStatsPayload> {
 
   weakCandidates.sort((a, b) => a.mastery_score - b.mastery_score);
 
-  const strongestAreas = attemptTypeRows
-    .filter((r) => Number(r.attempts) >= 1 && Number(r.avgScore) >= 7)
-    .sort((a, b) => Number(b.avgScore) - Number(a.avgScore))
+  const byQuestionType = new Map<string, { sum: number; count: number }>();
+  for (const a of scopedAttempts) {
+    const entry = byQuestionType.get(a.questionType) ?? { sum: 0, count: 0 };
+    entry.sum += a.score;
+    entry.count += 1;
+    byQuestionType.set(a.questionType, entry);
+  }
+
+  const strongestAreas = Array.from(byQuestionType.entries())
+    .filter(([, agg]) => agg.count >= 1 && agg.sum / agg.count >= 7)
+    .sort((a, b) => b[1].sum / b[1].count - a[1].sum / a[1].count)
     .slice(0, 3)
-    .map((r) => {
-      const label =
-        QUESTION_TYPE_LABELS[r.questionType as QuizQuestionType] ??
-        r.questionType;
-      return `${label} (${Math.round(Number(r.avgScore) * 10)}%)`;
+    .map(([type, agg]) => {
+      const label = QUESTION_TYPE_LABELS[type as QuizQuestionType] ?? type;
+      return `${label} (${Math.round((agg.sum / agg.count) * 10)}%)`;
     });
 
   return {
@@ -212,11 +272,102 @@ export async function getQuizStats(): Promise<QuizStatsPayload> {
       learning,
       needsPractice,
       dueToday,
-      totalWords: wordRows.length,
+      totalWords: scopedWords.length,
     },
     weakWords: weakCandidates.slice(0, 5),
     strongestAreas,
-    recentSessions: sessions.slice(0, 8),
+    recentSessions: scopedSessions.slice(0, 8),
+  };
+}
+
+export async function getQuizStats(): Promise<QuizStatsPayload> {
+  const db = getDb();
+  const nowMs = Date.now();
+
+  const [sessionRows, wordRows, attemptRows] = await Promise.all([
+    db
+      .select()
+      .from(quizSessions)
+      .orderBy(desc(quizSessions.createdAt))
+      .limit(50),
+    db
+      .select({
+        id: words.id,
+        word: words.word,
+        language: words.language,
+        masteryScore: wordMastery.masteryScore,
+        timesTested: wordMastery.timesTested,
+        weakAreas: wordMastery.weakAreas,
+        nextReviewAt: wordMastery.nextReviewAt,
+      })
+      .from(words)
+      .leftJoin(wordMastery, eq(words.id, wordMastery.wordId)),
+    db
+      .select({
+        language: words.language,
+        questionType: quizAttempts.questionType,
+        score: quizAttempts.score,
+        sessionId: quizAttempts.sessionId,
+        createdAt: quizAttempts.createdAt,
+        mode: quizSessions.mode,
+      })
+      .from(quizAttempts)
+      .innerJoin(words, eq(quizAttempts.wordId, words.id))
+      .innerJoin(quizSessions, eq(quizAttempts.sessionId, quizSessions.id))
+      .orderBy(desc(quizAttempts.createdAt))
+      .limit(400),
+  ]);
+
+  const sessions = sessionRows.map(mapSessionRow);
+
+  const scopes: Record<QuizLanguageFilter, QuizScopeStats> = {
+    all: buildScopeStats({ scope: "all", sessions, wordRows, attemptRows, nowMs }),
+    english: buildScopeStats({
+      scope: "english",
+      sessions,
+      wordRows,
+      attemptRows,
+      nowMs,
+    }),
+    hindi_urdu: buildScopeStats({
+      scope: "hindi_urdu",
+      sessions,
+      wordRows,
+      attemptRows,
+      nowMs,
+    }),
+    sanskrit: buildScopeStats({
+      scope: "sanskrit",
+      sessions,
+      wordRows,
+      attemptRows,
+      nowMs,
+    }),
+  };
+
+  const languageSnapshot: LanguageSnapshotItem[] = LANGUAGES.map((lang) => {
+    const s = scopes[lang];
+    const masteryPercent =
+      s.masteryBreakdown.totalWords > 0
+        ? Math.round(
+            (s.masteryBreakdown.mastered / s.masteryBreakdown.totalWords) * 100
+          )
+        : 0;
+    return {
+      language: lang,
+      averageScore: s.scoreSeries.length > 0 ? s.averageScore : null,
+      masteryPercent,
+      totalWords: s.masteryBreakdown.totalWords,
+      mastered: s.masteryBreakdown.mastered,
+      dueToday: s.masteryBreakdown.dueToday,
+      quizzesCount: s.totalQuizzes,
+    };
+  });
+
+  return {
+    ...scopes.all,
+    scopes,
+    languageSnapshot,
   };
 }
 
@@ -240,10 +391,11 @@ export async function saveCompletedQuiz(input: {
         )
       : 0;
 
-  // Fetch past session averages to compute improvement delta.
+  // Compare strictly against historical average of the MATCHING scope!
   const pastSessions = await db
     .select({ scorePercent: quizSessions.scorePercent })
     .from(quizSessions)
+    .where(eq(quizSessions.languageFilter, input.languageFilter))
     .orderBy(desc(quizSessions.createdAt))
     .limit(10);
 
@@ -255,21 +407,22 @@ export async function saveCompletedQuiz(input: {
         )
       : null;
 
+  const scopeLabel = scopeDisplayLabel(input.languageFilter);
   const deltaVsAverage = prevAvg !== null ? scorePercent - prevAvg : null;
   const comparisonNote =
     deltaVsAverage === null
-      ? "Baseline established — future quizzes will track your growth!"
+      ? `First ${scopeLabel} benchmark saved — future quizzes will track your growth!`
       : deltaVsAverage > 0
-        ? `+${deltaVsAverage}% above your recent average`
+        ? `+${deltaVsAverage}% vs your ${scopeLabel} average`
         : deltaVsAverage < 0
-          ? `${deltaVsAverage}% vs your recent average — great practice session`
-          : "Right on par with your recent average";
+          ? `${deltaVsAverage}% vs your ${scopeLabel} average — great practice session`
+          : `Right on par with your ${scopeLabel} average`;
 
   const spokenSummary =
     deltaVsAverage === null
-      ? `Quiz complete! You scored ${scorePercent} percent, getting ${correctCount} out of ${totalQuestions} right. Nice first benchmark.`
+      ? `Quiz complete! You scored ${scorePercent} percent, getting ${correctCount} out of ${totalQuestions} right. Nice first ${scopeLabel} benchmark.`
       : deltaVsAverage > 0
-        ? `Quiz complete! You scored ${scorePercent} percent, which is ${deltaVsAverage} percent above your recent average. Awesome progress.`
+        ? `Quiz complete! You scored ${scorePercent} percent, which is ${deltaVsAverage} percent above your ${scopeLabel} average. Awesome progress.`
         : `Quiz complete! You scored ${scorePercent} percent, getting ${correctCount} out of ${totalQuestions} right. We'll prioritize the tricky words next time.`;
 
   const insertedSessions = await db
@@ -291,7 +444,6 @@ export async function saveCompletedQuiz(input: {
     throw new Error("Failed to save quiz session.");
   }
 
-  // Insert all attempts.
   if (input.attempts.length > 0) {
     await db.insert(quizAttempts).values(
       input.attempts.map((a) => ({
@@ -308,15 +460,52 @@ export async function saveCompletedQuiz(input: {
     );
   }
 
-  // Fetch existing mastery rows for all tested words in one query.
   const wordIds = Array.from(new Set(input.attempts.map((a) => a.wordId)));
-  const existingMasteryRows =
+  const [existingMasteryRows, testedWordRows] = await Promise.all([
     wordIds.length > 0
-      ? await db
+      ? db
           .select()
           .from(wordMastery)
           .where(inArray(wordMastery.wordId, wordIds))
-      : [];
+      : Promise.resolve([]),
+    wordIds.length > 0
+      ? db
+          .select({ id: words.id, language: words.language })
+          .from(words)
+          .where(inArray(words.id, wordIds))
+      : Promise.resolve([]),
+  ]);
+
+  const languageByWordId = new Map<string, Language>();
+  for (const row of testedWordRows) {
+    languageByWordId.set(row.id, row.language);
+  }
+
+  const breakdownMap = new Map<
+    Language,
+    { correct: number; total: number; scoreSum: number }
+  >();
+  for (const a of input.attempts) {
+    const lang = languageByWordId.get(a.wordId);
+    if (!lang) continue;
+    const agg = breakdownMap.get(lang) ?? { correct: 0, total: 0, scoreSum: 0 };
+    agg.total += 1;
+    agg.scoreSum += a.score;
+    if (a.isCorrect) agg.correct += 1;
+    breakdownMap.set(lang, agg);
+  }
+
+  const perLanguageBreakdown: SessionLanguageBreakdown[] = LANGUAGES.filter((l) =>
+    breakdownMap.has(l)
+  ).map((lang) => {
+    const agg = breakdownMap.get(lang)!;
+    return {
+      language: lang,
+      correctCount: agg.correct,
+      totalQuestions: agg.total,
+      scorePercent: Math.round((agg.scoreSum / (agg.total * 10)) * 100),
+    };
+  });
 
   const existingByWordId = new Map<string, WordMasteryState>();
   for (const row of existingMasteryRows) {
@@ -379,7 +568,6 @@ export async function saveCompletedQuiz(input: {
     });
   }
 
-  // Build readable tier-up note if any word graduated!
   const promoted = masteryUpdates.find(
     (u) => u.newTier !== u.previousTier && u.newScore > u.previousScore
   );
@@ -397,5 +585,6 @@ export async function saveCompletedQuiz(input: {
     comparisonNote,
     spokenSummary,
     masteryUpdates,
+    perLanguageBreakdown,
   };
 }

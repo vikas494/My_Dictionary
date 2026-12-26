@@ -11,6 +11,7 @@ import {
   MicOff,
   Sparkles,
 } from "lucide-react";
+import { requestMicrophonePermission } from "@/lib/mic-permission";
 import { LanguageBadge } from "@/components/LanguageBadge";
 import {
   QUESTION_TYPE_LABELS,
@@ -24,7 +25,7 @@ interface DictationRecognition {
   interimResults: boolean;
   lang: string;
   onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null;
-  onerror: (() => void) | null;
+  onerror: ((ev: { error?: string }) => void) | null;
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
@@ -61,6 +62,7 @@ export function WrittenQuizMode({
 
   const startedAtRef = useRef(Date.now());
   const recRef = useRef<DictationRecognition | null>(null);
+  const micUnlockedRef = useRef(false);
 
   const q = questions[currentIndex];
   const currentAnswer = answers[currentIndex] ?? "";
@@ -100,7 +102,7 @@ export function WrittenQuizMode({
     setRecording(false);
   }
 
-  function toggleDictation() {
+  async function toggleDictation() {
     if (recording) {
       stopDictation();
       return;
@@ -113,6 +115,17 @@ export function WrittenQuizMode({
     }
 
     setError(null);
+
+    // Unlock native mobile mic permission synchronously on first tap!
+    if (!micUnlockedRef.current) {
+      const perm = await requestMicrophonePermission();
+      if (!perm.ok) {
+        setError(perm.message);
+        return;
+      }
+      micUnlockedRef.current = true;
+    }
+
     const prefix = currentAnswer.trim() ? `${currentAnswer.trim()} ` : "";
     try {
       const rec = new Ctor();
@@ -133,9 +146,23 @@ export function WrittenQuizMode({
         });
       };
 
-      rec.onerror = () => {
+      rec.onerror = (event) => {
+        const errCode = event.error ?? "";
         setRecording(false);
-        setError("Microphone stopped or was blocked. You can keep typing.");
+        // Never show a permission error for silence or normal abort!
+        if (errCode === "aborted" || errCode === "no-speech") {
+          return;
+        }
+        if (errCode === "not-allowed" || errCode === "service-not-allowed") {
+          micUnlockedRef.current = false;
+          setError(
+            "Microphone access is blocked. Tap the address bar lock/settings icon → Permissions → allow Microphone, then reload."
+          );
+          return;
+        }
+        if (errCode === "audio-capture") {
+          setError("No microphone input detected on this device.");
+        }
       };
 
       rec.onend = () => {
@@ -144,9 +171,12 @@ export function WrittenQuizMode({
 
       rec.start();
       setRecording(true);
-    } catch {
+    } catch (err) {
       setRecording(false);
-      setError("Could not start voice dictation.");
+      const name = err instanceof Error ? err.name : "";
+      if (name !== "InvalidStateError") {
+        setError("Could not start voice dictation. You can keep typing.");
+      }
     }
   }
 
@@ -309,7 +339,7 @@ export function WrittenQuizMode({
             {micSupported ? (
               <button
                 type="button"
-                onClick={toggleDictation}
+                onClick={() => void toggleDictation()}
                 aria-label={recording ? "Stop dictation" : "Dictate answer"}
                 title={recording ? "Stop recording" : "Speak your answer"}
                 className={`absolute right-2.5 bottom-3 flex h-10 w-10 items-center justify-center rounded-xl transition active:scale-95 ${

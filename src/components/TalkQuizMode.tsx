@@ -94,6 +94,7 @@ export function TalkQuizMode({
   const transcriptRef = useRef("");
   const indexRef = useRef(0);
   const submittingRef = useRef(false);
+  const noSpeechRetriesRef = useRef(0);
 
   const currentQuestion = questions[currentIndex];
 
@@ -208,7 +209,7 @@ export function TalkQuizMode({
             if (!pausedRef.current && mountedRef.current) {
               startListeningRef.current();
             }
-          }, 320);
+          }, 350);
         });
         return;
       }
@@ -223,7 +224,7 @@ export function TalkQuizMode({
             if (!pausedRef.current && mountedRef.current) {
               startListeningRef.current();
             }
-          }, 320);
+          }, 350);
         });
         return;
       }
@@ -292,8 +293,51 @@ export function TalkQuizMode({
       };
 
       rec.onerror = (event) => {
-        if (event.error === "not-allowed" || event.error === "service-not-allowed") {
-          setError("Microphone access denied. You can switch to Written Test.");
+        const errCode = event.error ?? "";
+
+        // Never treat aborted or silence as a permission error!
+        if (errCode === "aborted") {
+          return;
+        }
+
+        if (errCode === "no-speech") {
+          if (
+            !submittingRef.current &&
+            !pausedRef.current &&
+            mountedRef.current &&
+            transcriptRef.current.length === 0
+          ) {
+            if (noSpeechRetriesRef.current < 2) {
+              noSpeechRetriesRef.current += 1;
+              stopAudioAndMic();
+              setPhase("SPEAKING_QUESTION");
+              speakText("I didn't catch that, please try again.", () => {
+                echoTimerRef.current = setTimeout(() => {
+                  if (!pausedRef.current && mountedRef.current) {
+                    startListeningRef.current();
+                  }
+                }, 350);
+              });
+            } else {
+              setError("No speech detected. Tap Resume when ready, or say your answer clearly.");
+              setPaused(true);
+              pausedRef.current = true;
+              setPhase("PAUSED");
+            }
+          }
+          return;
+        }
+
+        if (
+          errCode === "not-allowed" ||
+          errCode === "service-not-allowed" ||
+          errCode === "audio-capture"
+        ) {
+          setError(
+            errCode === "audio-capture"
+              ? "No microphone input detected. Check your device mic and try again."
+              : "Microphone permission is blocked. Tap the address bar lock/settings icon → Permissions → allow Microphone, then reload."
+          );
           setPaused(true);
           pausedRef.current = true;
           setPhase("PAUSED");
@@ -301,7 +345,6 @@ export function TalkQuizMode({
       };
 
       rec.onend = () => {
-        // If user stayed silent and browser ended recognition, don't force error; allow manual send or retry.
         if (
           !submittingRef.current &&
           !pausedRef.current &&
@@ -313,7 +356,14 @@ export function TalkQuizMode({
         }
       };
 
-      rec.start();
+      try {
+        rec.start();
+      } catch (err) {
+        const name = err instanceof Error ? err.name : "";
+        if (name !== "InvalidStateError") {
+          setError("Could not start microphone. Tap Pause/Resume or switch to Written Test.");
+        }
+      }
     } catch {
       setError("Could not start microphone. Try tapping Send or switch to Written Test.");
     }
@@ -384,6 +434,7 @@ export function TalkQuizMode({
           void finishQuiz();
         } else {
           indexRef.current = nextIdx;
+          noSpeechRetriesRef.current = 0;
           setCurrentIndex(nextIdx);
           setLastFeedback(null);
           setTranscript("");
@@ -409,7 +460,7 @@ export function TalkQuizMode({
         if (!pausedRef.current && mountedRef.current) {
           startListeningRef.current();
         }
-      }, 300);
+      }, 350);
     });
   };
 

@@ -76,6 +76,24 @@ export function QuizScorecard({
           <span>{comparisonNote}</span>
         </div>
 
+        {/* Per-Language Breakdown Pills (for All Languages quizzes) */}
+        {completion.perLanguageBreakdown.length > 1 ? (
+          <div className="mx-auto mt-4 flex flex-wrap items-center justify-center gap-2">
+            {completion.perLanguageBreakdown.map((item) => (
+              <span
+                key={item.language}
+                className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-[var(--bg)] px-3 py-1 text-xs font-medium text-ink"
+              >
+                <LanguageBadge language={item.language} compact />
+                <span className="font-semibold">{item.scorePercent}%</span>
+                <span className="text-[10px] text-ink-muted">
+                  ({item.correctCount}/{item.totalQuestions})
+                </span>
+              </span>
+            ))}
+          </div>
+        ) : null}
+
         <div className="mt-6 flex flex-col gap-2.5 sm:flex-row sm:justify-center">
           <button
             type="button"

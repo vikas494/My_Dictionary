@@ -103,7 +103,7 @@ export interface QuizTrend {
   label: string;
 }
 
-export interface QuizStatsPayload {
+export interface QuizScopeStats {
   totalQuizzes: number;
   averageScore: number;
   trend: QuizTrend;
@@ -131,12 +131,35 @@ export interface QuizStatsPayload {
   recentSessions: QuizSessionSummary[];
 }
 
+export interface LanguageSnapshotItem {
+  language: Language;
+  averageScore: number | null;
+  masteryPercent: number;
+  totalWords: number;
+  mastered: number;
+  dueToday: number;
+  quizzesCount: number;
+}
+
+export interface QuizStatsPayload extends QuizScopeStats {
+  scopes: Record<QuizLanguageFilter, QuizScopeStats>;
+  languageSnapshot: LanguageSnapshotItem[];
+}
+
+export interface SessionLanguageBreakdown {
+  language: Language;
+  correctCount: number;
+  totalQuestions: number;
+  scorePercent: number;
+}
+
 export interface QuizCompleteResponse {
   session: QuizSessionSummary;
   deltaVsAverage: number | null;
   comparisonNote: string;
   spokenSummary: string;
   masteryUpdates: MasteryUpdateSummary[];
+  perLanguageBreakdown: SessionLanguageBreakdown[];
 }
 
 export const QUESTION_TYPE_LABELS: Record<QuizQuestionType, string> = {
